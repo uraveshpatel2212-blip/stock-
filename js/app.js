@@ -192,6 +192,64 @@ function designDatalist(id = 'designList') {
   return `<datalist id="${id}">${S.designs.map(d => `<option value="${esc(d.design_no)}">${esc(d.design_name || '')}</option>`).join('')}</datalist>`;
 }
 
+/* ---------------------------- searchable select ----------------------------
+   Turns a <select> into a type-to-search box. "c cut 3mm" finds "c cut – 3 MM".
+   The original select stays in the form (hidden), so values and change events work as before. */
+const norm = t => String(t).toLowerCase().replace(/[–—\-_,()]/g, ' ').replace(/\s+/g, ' ').trim();
+function matches(label, query) {
+  const l = norm(label), compact = l.replace(/\s/g, '');
+  return norm(query).split(' ').filter(Boolean).every(tok => l.includes(tok) || compact.includes(tok));
+}
+function enhanceSelect(sel) {
+  if (!sel || sel.dataset.enhanced) return;
+  sel.dataset.enhanced = '1';
+  const box = document.createElement('div'); box.className = 'combo';
+  const inp = document.createElement('input'); inp.type = 'text'; inp.className = 'combo-input'; inp.autocomplete = 'off';
+  const list = document.createElement('div'); list.className = 'combo-list hidden';
+  sel.parentNode.insertBefore(box, sel); box.append(inp, list, sel); sel.classList.add('combo-native'); sel.tabIndex = -1;
+  const opts = () => [...sel.options].filter(o => o.value !== '');
+  const placeholder = () => (sel.options[0] && sel.options[0].value === '' ? sel.options[0].textContent : 'Search…');
+  const showSelected = () => { const o = sel.selectedOptions[0]; inp.value = o && o.value !== '' ? o.textContent : ''; inp.placeholder = '🔍 ' + placeholder(); };
+  let items = [], active = 0;
+  const render = q => {
+    items = opts().filter(o => !q || matches(o.textContent, q));
+    active = 0;
+    list.innerHTML = items.length ? items.map((o, i) => `<div class="combo-opt${i === 0 ? ' on' : ''}" data-i="${i}">${esc(o.textContent)}</div>`).join('')
+      : `<div class="combo-empty">No match for "${esc(q)}"</div>`;
+    list.classList.remove('hidden');
+  };
+  const pick = i => {
+    const o = items[i]; if (!o) return;
+    sel.value = o.value; showSelected(); list.classList.add('hidden');
+    sel.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const move = d => {
+    const els = $$('.combo-opt', list); if (!els.length) return;
+    els[active]?.classList.remove('on'); active = (active + d + els.length) % els.length;
+    els[active].classList.add('on'); els[active].scrollIntoView({ block: 'nearest' });
+  };
+  inp.addEventListener('focus', () => { inp.select(); render(''); });
+  inp.addEventListener('input', () => render(inp.value));
+  inp.addEventListener('keydown', e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (list.classList.contains('hidden')) render(''); else move(1); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+    else if (e.key === 'Enter') { if (!list.classList.contains('hidden')) { e.preventDefault(); pick(active); } }
+    else if (e.key === 'Escape') { list.classList.add('hidden'); showSelected(); }
+  });
+  list.addEventListener('mousedown', e => { const el = e.target.closest('.combo-opt'); if (el) { e.preventDefault(); pick(Number(el.dataset.i)); } });
+  inp.addEventListener('blur', () => setTimeout(() => { list.classList.add('hidden'); showSelected(); }, 150));
+  sel.addEventListener('change', showSelected);
+  sel.addEventListener('invalid', () => inp.setCustomValidity && inp.focus());
+  showSelected();
+}
+/* every material / team-member / issue-line picker gets search */
+function enhanceAll(root) {
+  $$('select', root).forEach(sel => {
+    const n = sel.name || '', c = sel.className || '', id = sel.id || '';
+    if (/^(material_id|member_id|issue_item)$/.test(n) || /\blm\b/.test(c) || /^(hMat|aMem|dMat|dMem|rMat|rMem)$/.test(id)) enhanceSelect(sel);
+  });
+}
+
 /* ---------------------------- router ---------------------------- */
 const NAV = [
   ['Main'],
@@ -232,7 +290,7 @@ async function route() {
   if (S.channel) { sb.removeChannel(S.channel); S.channel = null; }
   const view = $('#view');
   view.innerHTML = '<div class="loading">Loading…</div>';
-  try { await page(view, arg ? decodeURIComponent(arg) : undefined); }
+  try { await page(view, arg ? decodeURIComponent(arg) : undefined); enhanceAll(view); }
   catch (e) { console.error(e); view.innerHTML = `<div class="panel"><b>Error:</b> ${esc(errMsg(e))}</div>`; }
 }
 window.addEventListener('hashchange', route);
@@ -534,6 +592,7 @@ PAGES.issue = async (el) => {
     $('.lm', d).onchange = () => { $('.avail', d).textContent = 'Available: ' + fmt(avail($('.lm', d).value)) + ' pcs'; $('.lq', d).max = avail($('.lm', d).value); };
     $('.x-btn', d).onclick = () => { if ($$('.line', f).length > 1) d.remove(); };
     $('#iLines').appendChild(d);
+    enhanceSelect($('.lm', d));
   };
   $('#addLine').onclick = addLine; addLine();
   f.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
@@ -652,6 +711,7 @@ PAGES.consumption = async (el) => {
       `<option value="${l.issue_item_id}">${esc(l.issue_no)} | ${esc(l.material_name)} ${size(l.size_mm)} | pending ${fmt(l.pending)}</option>`).join('')
       : '<option value="">No pending material with this member</option>';
     $('#cPending').value = '';
+    f.elements.issue_item.dispatchEvent(new Event('change'));
     $$('.cb', f).forEach(i => i.value = memById(id)?.branch || '');
   };
   f.elements.issue_item.onchange = () => { const l = cur(); $('#cPending').value = l ? fmt(l.pending) + ' pcs' : ''; };
