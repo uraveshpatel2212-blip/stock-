@@ -40,8 +40,7 @@ Material inventory and team member consumption tracking: purchase → issue to t
 ## First-time setup
 
 1. Open the website and click **New user? Create account**. **The first account created becomes Admin.**
-2. Confirm the email Supabase sends, then sign in.
-   In Supabase → Authentication → URL Configuration, set **Site URL** to the Vercel website address so confirmation links open the website.
+2. You are signed in straight away (the first account and every email added in Users are confirmed automatically, no email link needed).
 3. Admin → **Users**: add the email of each staff member; they then create their account with that email.
 4. Add materials (with Maximum Stock Capacity) and team members, then start entries.
 

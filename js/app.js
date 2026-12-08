@@ -1004,7 +1004,12 @@ $('#authForm').onsubmit = async e => {
     if (signUpMode) {
       const { data, error } = await sb.auth.signUp({ email: d.email, password: d.password, options: { data: { full_name: d.full_name }, emailRedirectTo: location.origin } });
       if (error) throw error;
-      if (!data.session) { msg.className = 'msg ok'; msg.textContent = 'Account created. Open the confirmation email, then sign in.'; }
+      if (!data.session) {
+        // approved users are confirmed automatically – sign them straight in
+        const r = await sb.auth.signInWithPassword({ email: d.email, password: d.password });
+        if (r.error) { msg.className = 'msg ok'; msg.textContent = 'Account created. Ask the admin to add your email in Users, then sign in.'; }
+        else msg.textContent = '';
+      }
     } else {
       const { error } = await sb.auth.signInWithPassword({ email: d.email, password: d.password });
       if (error) throw error;
