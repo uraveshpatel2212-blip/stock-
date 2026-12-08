@@ -260,6 +260,12 @@ PAGES.dashboard = async (el) => {
   const active = stock.filter(s => s.active);
   const low = active.filter(s => s.stock_pct !== null && s.stock_pct < 25);
   const issued = sum(stock, 'issued'), consumed = sum(stock, 'consumed'), returned = sum(stock, 'returned'), pending = sum(stock, 'with_team');
+  const stockValue = sum(active, s => n(s.available) * n(s.avg_rate)), teamValue = sum(stock, s => n(s.with_team) * n(s.avg_rate));
+  // indicator order: RED → ORANGE → YELLOW → GREEN → no capacity; lowest % first inside each colour
+  const ORDER = ['red', 'orange', 'yellow', 'green', 'grey'];
+  const GROUP_LABEL = { red: '🔴 RED – 0–25% (Low stock)', orange: '🟠 ORANGE – 25–50%', yellow: '🟡 YELLOW – 50–75%', green: '🟢 GREEN – 75–100%', grey: '⚪ Max capacity not set' };
+  const sorted = [...active].sort((a, b) => ORDER.indexOf(colorOf(a.stock_pct)) - ORDER.indexOf(colorOf(b.stock_pct)) || n(a.stock_pct) - n(b.stock_pct));
+  low.sort((a, b) => n(a.stock_pct) - n(b.stock_pct));
 
   const byDesign = {};
   cons.forEach(c => { const d = byDesign[c.design_no] ||= { design_no: c.design_no, design_name: c.design_name, qty: 0, cost: 0 }; d.qty += n(c.qty); d.cost += n(c.cost); });
@@ -272,25 +278,26 @@ PAGES.dashboard = async (el) => {
 
   el.innerHTML = `
   <div class="stats">
+    <div class="stat value"><div class="k">Stock Value in Company (₹)</div><div class="v">${money(stockValue)}</div><div class="s">available pieces × average purchase rate</div></div>
     <div class="stat"><div class="k">Available Company Stock</div><div class="v">${fmt(sum(active, 'available'))}</div><div class="s">pieces · ${active.length} material sizes</div></div>
     <div class="stat"><div class="k">Total Material Issued to Team</div><div class="v">${fmt(issued)}</div><div class="s">pieces</div></div>
     <div class="stat"><div class="k">Total Material Consumed</div><div class="v">${fmt(consumed)}</div><div class="s">used in production · ${money(sum(cons, 'cost'))}</div></div>
     <div class="stat"><div class="k">Total Material Returned</div><div class="v">${fmt(returned)}</div><div class="s">back to stock</div></div>
-    <div class="stat"><div class="k">Pending with Team Members</div><div class="v">${fmt(pending)}</div><div class="s">issued − used − returned</div></div>
+    <div class="stat"><div class="k">Pending with Team Members</div><div class="v">${fmt(pending)}</div><div class="s">issued − used − returned · ${money(teamValue)}</div></div>
     <div class="stat ${low.length ? 'alert' : ''}"><div class="k">Low Stock Alert</div><div class="v">${low.length}</div><div class="s">sizes below 25%</div></div>
   </div>
 
   <div class="panel">
     <div class="panel-head"><h3>Stock Indicator – every material & size</h3>
       <div class="legend"><span><i style="background:var(--red)"></i>0–25% RED</span><span><i style="background:var(--orange)"></i>25–50% ORANGE</span><span><i style="background:var(--yellow)"></i>50–75% YELLOW</span><span><i style="background:var(--green)"></i>75–100% GREEN</span><span><i style="background:var(--grey)"></i>No max capacity</span></div></div>
-    ${active.length ? `<div class="ind-grid">${active.map(s => {
+    ${active.length ? ORDER.map(col => { const g = sorted.filter(s => colorOf(s.stock_pct) === col); return g.length ? `<div class="ind-group"><div class="ind-head c-${col}">${GROUP_LABEL[col]} <span class="muted">(${g.length})</span></div><div class="ind-grid">${g.map(s => {
       const c = colorOf(s.stock_pct);
       return `<div class="ind c-${c}" data-mat="${s.id}" title="Open history">
         <div class="t">${esc(s.name)} – ${size(s.size_mm)}</div>
         <div class="bar"><span style="width:${Math.min(100, Math.max(0, n(s.stock_pct)))}%"></span></div>
         <div class="m"><span>${fmt(s.available)} / ${s.max_capacity ? fmt(s.max_capacity) : '—'}</span><b>${s.stock_pct === null ? '—' : s.stock_pct + '%'}</b></div>
         <div class="m"><span>With team: ${fmt(s.with_team)}</span><span>${colorName[c]}</span></div></div>`;
-    }).join('')}</div>` : '<div class="empty">No materials yet. Start from <a href="#/materials">Material Master</a>.</div>'}
+    }).join('')}</div></div>` : ''; }).join('') : '<div class="empty">No materials yet. Start from <a href="#/materials">Material Master</a>.</div>'}
   </div>
 
   <div class="grid g2">
