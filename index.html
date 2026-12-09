@@ -66,7 +66,11 @@
   <section id="aiPanel" class="ai-panel hidden" aria-label="AI Assistant">
     <header class="ai-head"><b>🤖 Jalaram AI</b><span class="muted small">stock વિશે કંઈ પણ પૂછો</span><button id="aiClose" class="icon-x" title="Close">✕</button></header>
     <div id="aiMsgs" class="ai-msgs"></div>
-    <form id="aiForm" class="ai-form"><textarea id="aiInput" rows="1" placeholder="પ્રશ્ન લખો… (Enter = send)"></textarea><button class="btn primary" id="aiSend">➤</button></form>
+    <div id="aiVoiceBar" class="ai-voice hidden"><span class="dot"></span><span id="aiVoiceTxt">સાંભળું છું… બોલો</span><button type="button" class="btn small" id="aiVoiceStop">Stop</button></div>
+    <form id="aiForm" class="ai-form">
+      <select id="aiLang" title="Voice language"><option value="gu-IN">ગુજ</option><option value="en-IN">EN</option><option value="hi-IN">हिं</option></select>
+      <button type="button" class="btn ai-mic" id="aiMic" title="બોલીને લખો">🎤</button>
+      <textarea id="aiInput" rows="1" placeholder="પ્રશ્ન લખો અથવા 🎤 દબાવી બોલો…"></textarea><button class="btn primary" id="aiSend">➤</button></form>
   </section>
 
   <script src="js/config.js"></script>

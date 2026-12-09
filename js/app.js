@@ -1098,13 +1098,81 @@ async function aiAsk(text) {
   } catch (e) { AI.msgs.push({ role: 'assistant', content: '⚠️ ' + e.message }); }
   AI.busy = false; aiRender();
 }
+
+/* ---------- voice typing for the AI box ----------
+   1) Browser speech recognition (Chrome / Edge / Android / iPhone Safari): live text while speaking.
+   2) Other browsers: record audio, server turns it into text with OpenAI (api/transcribe). */
+const VOICE = { rec: null, media: null, chunks: [], on: false, base: '' };
+function voiceUI(on, msg) {
+  VOICE.on = on;
+  $('#aiMic').classList.toggle('rec', on);
+  $('#aiVoiceBar').classList.toggle('hidden', !on && !msg);
+  if (msg) $('#aiVoiceTxt').textContent = msg;
+  if (!on && msg) setTimeout(() => { if (!VOICE.on) $('#aiVoiceBar').classList.add('hidden'); }, 2500);
+}
+function voiceStart() {
+  if (VOICE.on) return voiceStop();
+  const lang = $('#aiLang').value;
+  try { localStorage.setItem('aiLang', lang); } catch (e) {}
+  const input = $('#aiInput');
+  VOICE.base = input.value ? input.value.trim() + ' ' : '';
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (SR) {
+    const rec = new SR(); VOICE.rec = rec;
+    rec.lang = lang; rec.interimResults = true; rec.continuous = true;
+    let finalText = '';
+    rec.onresult = e => {
+      let interim = '';
+      for (let i = e.resultIndex; i < e.results.length; i++) {
+        if (e.results[i].isFinal) finalText += e.results[i][0].transcript + ' ';
+        else interim += e.results[i][0].transcript;
+      }
+      input.value = (VOICE.base + finalText + interim).trimStart();
+    };
+    rec.onerror = e => voiceUI(false, e.error === 'not-allowed' ? 'Mic ની પરવાનગી આપો (browser settings)' : 'Voice error: ' + e.error);
+    rec.onend = () => { if (VOICE.rec === rec) { VOICE.rec = null; voiceUI(false); input.focus(); } };
+    rec.start(); voiceUI(true, 'સાંભળું છું… બોલો');
+    return;
+  }
+  if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) return toast('આ browser માં mic ચાલતું નથી. Chrome વાપરો.', 'err');
+  navigator.mediaDevices.getUserMedia({ audio: true }).then(stream => {
+    const mr = new MediaRecorder(stream); VOICE.media = mr; VOICE.chunks = [];
+    mr.ondataavailable = e => e.data.size && VOICE.chunks.push(e.data);
+    mr.onstop = async () => {
+      stream.getTracks().forEach(t => t.stop());
+      voiceUI(true, 'લખાણ બનાવું છું…'); $('#aiMic').classList.remove('rec');
+      try {
+        const blob = new Blob(VOICE.chunks, { type: mr.mimeType || 'audio/webm' });
+        const b64 = await new Promise(r => { const fr = new FileReader(); fr.onload = () => r(String(fr.result).split(',')[1]); fr.readAsDataURL(blob); });
+        const { data } = await sb.auth.getSession();
+        const res = await fetch('/api/transcribe', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (data.session?.access_token || '') },
+          body: JSON.stringify({ audio: b64, mime: blob.type, lang: lang.slice(0, 2) }) });
+        const j = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(j.error || 'Error ' + res.status);
+        input.value = (VOICE.base + (j.text || '')).trim();
+        voiceUI(false); input.focus();
+      } catch (e) { voiceUI(false, '⚠️ ' + e.message); }
+    };
+    mr.start(); voiceUI(true, 'સાંભળું છું… બોલીને Stop દબાવો');
+    setTimeout(() => { if (VOICE.media === mr && mr.state === 'recording') voiceStop(); }, 60000);
+  }).catch(() => voiceUI(false, 'Mic ની પરવાનગી આપો (browser settings)'));
+}
+function voiceStop() {
+  if (VOICE.rec) { const r = VOICE.rec; r.stop(); }
+  if (VOICE.media && VOICE.media.state === 'recording') { VOICE.media.stop(); VOICE.media = null; return; }
+  voiceUI(false);
+}
+
 function initAI() {
   $('#aiFab').classList.remove('hidden');
   if (initAI.done) return; initAI.done = true;
   $('#aiFab').onclick = () => { $('#aiPanel').classList.remove('hidden'); $('#aiFab').classList.add('hidden'); aiRender(); $('#aiInput').focus(); };
-  $('#aiClose').onclick = () => { $('#aiPanel').classList.add('hidden'); $('#aiFab').classList.remove('hidden'); };
-  $('#aiForm').onsubmit = e => { e.preventDefault(); const v = $('#aiInput').value; $('#aiInput').value = ''; aiAsk(v); };
+  $('#aiClose').onclick = () => { if (VOICE.on) voiceStop(); $('#aiPanel').classList.add('hidden'); $('#aiFab').classList.remove('hidden'); };
+  $('#aiForm').onsubmit = e => { e.preventDefault(); if (VOICE.on) voiceStop(); const v = $('#aiInput').value; $('#aiInput').value = ''; aiAsk(v); };
   $('#aiInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#aiForm').requestSubmit(); } });
+  try { const l = localStorage.getItem('aiLang'); if (l) $('#aiLang').value = l; } catch (e) {}
+  $('#aiMic').onclick = voiceStart;
+  $('#aiVoiceStop').onclick = voiceStop;
 }
 
 /* =====================================================================
