@@ -34,18 +34,18 @@ const dateFilter = (col, from, to) => (from ? `&${col}=gte.${from}` : '') + (to 
 /* ---------------- tools (read-only) ---------------- */
 const TOOLS = {
   get_stock: {
-    description: 'Current stock of materials: available in company, with team, max capacity, stock %, colour, rate and value in rupees. Use for stock, low stock, stock value questions.',
+    description: 'Current stock of materials: available in company, with team, minimum stock, whether below minimum, shortage, colour, rate and value in rupees. Use for stock, low stock, minimum stock, stock value questions.',
     parameters: { type: 'object', properties: {
       search: { type: 'string', description: 'material name and/or size, e.g. "c cut 3mm". Empty = all' },
-      only_low: { type: 'boolean', description: 'only materials below 25% (RED)' } } },
+      only_low: { type: 'boolean', description: 'only materials below their minimum stock (RED)' } } },
     run: async (t, a) => {
       const rows = await db(t, 'v_material_stock?select=*&active=eq.true&order=name,size_mm');
-      const col = p => p == null ? 'NO MAX CAPACITY' : p < 25 ? 'RED' : p < 50 ? 'ORANGE' : p < 75 ? 'YELLOW' : 'GREEN';
+      const col = p => p == null ? 'MINIMUM NOT SET' : p < 100 ? 'RED (below minimum)' : p < 150 ? 'ORANGE' : p < 200 ? 'YELLOW' : 'GREEN';
       const list = rows.filter(r => matches(`${r.name} ${r.size_mm} mm`, a.search))
-        .filter(r => !a.only_low || (r.stock_pct != null && r.stock_pct < 25))
+        .filter(r => !a.only_low || r.below_min)
         .map(r => ({ material: r.name, size_mm: Number(r.size_mm), available: r.available, with_team: r.with_team,
           opening: r.opening_stock, purchased: r.purchased, issued: r.issued, used: r.consumed, returned: r.returned, other_out: r.other_out,
-          max_capacity: r.max_capacity, stock_pct: r.stock_pct, colour: col(r.stock_pct), avg_rate: Number(r.avg_rate),
+          minimum_stock: r.min_stock, below_minimum: r.below_min, shortage: r.shortage, stock_pct_of_minimum: r.stock_pct, colour: col(r.stock_pct), avg_rate: Number(r.avg_rate),
           stock_value_rs: r2(r.available * r.avg_rate), team_value_rs: r2(r.with_team * r.avg_rate) }));
       return { count: list.length, total_stock_value_rs: r2(list.reduce((s, r) => s + r.stock_value_rs, 0)),
         total_with_team_value_rs: r2(list.reduce((s, r) => s + r.team_value_rs, 0)), materials: list.slice(0, MAX_ROWS) };
@@ -143,7 +143,7 @@ Answer questions about materials, stock, team members, issues, returns, consumpt
 Rules:
 - Reply in the user's language: Gujarati if they write Gujarati (or Gujarati in English letters), Hindi for Hindi, otherwise English.
 - Be short and clear. Use Indian number format and ₹ for money. Use small lists or tables when helpful.
-- Stock % colours: 0–25 RED, 25–50 ORANGE, 50–75 YELLOW, 75–100 GREEN.
+- Each material has a Minimum Stock. Below minimum = RED (alert). Stock as % of minimum: 100–150 ORANGE, 150–200 YELLOW, 200+ GREEN.
 - Pending with member = issued − used − returned. Available stock = opening + purchase − issued + returned − other out.
 - You are read-only. You cannot add, edit or delete entries. If asked, explain which page in the menu to use (Material Master, Material In-Stock, Material Out-Stock, Team Members, Material Issue, Material Return, Consumption Entry, Member Account, Design-wise Usage, Reports & Export, Material History).
 - If a name is ambiguous, list the options and ask.

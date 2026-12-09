@@ -23,14 +23,16 @@ const size = v => `${n(v)} MM`;
 const matLabel = m => `${m.name} – ${size(m.size_mm)}`;
 const sum = (arr, k) => arr.reduce((a, r) => a + n(typeof k === 'function' ? k(r) : r[k]), 0);
 
+/* stock_pct = available ÷ minimum stock × 100 */
 function colorOf(pct) {
   if (pct === null || pct === undefined) return 'grey';
-  if (pct < 25) return 'red';
-  if (pct < 50) return 'orange';
-  if (pct < 75) return 'yellow';
+  if (pct < 100) return 'red';      // below minimum → alert
+  if (pct < 150) return 'orange';
+  if (pct < 200) return 'yellow';
   return 'green';
 }
-const colorName = { red: 'RED', orange: 'ORANGE', yellow: 'YELLOW', green: 'GREEN', grey: 'Set max capacity' };
+const colorName = { red: 'BELOW MINIMUM', orange: 'ORANGE', yellow: 'YELLOW', green: 'GREEN', grey: 'Set minimum stock' };
+const barWidth = pct => Math.min(100, Math.max(0, n(pct) / 2));   // 200% of minimum = full bar
 
 function toast(msg, type = '') {
   const t = document.createElement('div');
@@ -314,12 +316,12 @@ PAGES.dashboard = async (el) => {
     fetchAll('v_member_account'),
   ]);
   const active = stock.filter(s => s.active);
-  const low = active.filter(s => s.stock_pct !== null && s.stock_pct < 25);
+  const low = active.filter(s => s.below_min);
   const issued = sum(stock, 'issued'), consumed = sum(stock, 'consumed'), returned = sum(stock, 'returned'), pending = sum(stock, 'with_team');
   const stockValue = sum(active, s => n(s.available) * n(s.avg_rate)), teamValue = sum(stock, s => n(s.with_team) * n(s.avg_rate));
   // indicator order: RED → ORANGE → YELLOW → GREEN → no capacity; lowest % first inside each colour
   const ORDER = ['red', 'orange', 'yellow', 'green', 'grey'];
-  const GROUP_LABEL = { red: '🔴 RED – 0–25% (Low stock)', orange: '🟠 ORANGE – 25–50%', yellow: '🟡 YELLOW – 50–75%', green: '🟢 GREEN – 75–100%', grey: '⚪ Max capacity not set' };
+  const GROUP_LABEL = { red: '🔴 RED – Minimum stock થી નીચે', orange: '🟠 ORANGE – Minimum ના 100–150%', yellow: '🟡 YELLOW – Minimum ના 150–200%', green: '🟢 GREEN – Minimum કરતાં 2 ગણો કે વધુ', grey: '⚪ Minimum stock નાખ્યો નથી' };
   const sorted = [...active].sort((a, b) => ORDER.indexOf(colorOf(a.stock_pct)) - ORDER.indexOf(colorOf(b.stock_pct)) || n(a.stock_pct) - n(b.stock_pct));
   low.sort((a, b) => n(a.stock_pct) - n(b.stock_pct));
 
@@ -333,6 +335,7 @@ PAGES.dashboard = async (el) => {
   const mems = Object.values(byMem).sort((a, b) => b.used - a.used).slice(0, 8);
 
   el.innerHTML = `
+  ${low.length ? `<div class="min-alert"><b>⚠️ ${low.length} material minimum stock થી નીચે છે</b> – ${low.slice(0, 6).map(s => `${esc(s.name)} ${size(s.size_mm)} (${fmt(s.available)} / ${fmt(s.min_stock)})`).join(', ')}${low.length > 6 ? ' …' : ''} <a href="#/stock-in">ખરીદી કરો →</a></div>` : ''}
   <div class="stats">
     <div class="stat value"><div class="k">Stock Value in Company (₹)</div><div class="v">${money(stockValue)}</div><div class="s">available pieces × average purchase rate</div></div>
     <div class="stat"><div class="k">Available Company Stock</div><div class="v">${fmt(sum(active, 'available'))}</div><div class="s">pieces · ${active.length} material sizes</div></div>
@@ -340,25 +343,25 @@ PAGES.dashboard = async (el) => {
     <div class="stat"><div class="k">Total Material Consumed</div><div class="v">${fmt(consumed)}</div><div class="s">used in production · ${money(sum(cons, 'cost'))}</div></div>
     <div class="stat"><div class="k">Total Material Returned</div><div class="v">${fmt(returned)}</div><div class="s">back to stock</div></div>
     <div class="stat"><div class="k">Pending with Team Members</div><div class="v">${fmt(pending)}</div><div class="s">issued − used − returned · ${money(teamValue)}</div></div>
-    <div class="stat ${low.length ? 'alert' : ''}"><div class="k">Low Stock Alert</div><div class="v">${low.length}</div><div class="s">sizes below 25%</div></div>
+    <div class="stat ${low.length ? 'alert' : ''}"><div class="k">Minimum Stock Alert</div><div class="v">${low.length}</div><div class="s">minimum stock થી નીચે</div></div>
   </div>
 
   <div class="panel">
     <div class="panel-head"><h3>Stock Indicator – every material & size</h3>
-      <div class="legend"><span><i style="background:var(--red)"></i>0–25% RED</span><span><i style="background:var(--orange)"></i>25–50% ORANGE</span><span><i style="background:var(--yellow)"></i>50–75% YELLOW</span><span><i style="background:var(--green)"></i>75–100% GREEN</span><span><i style="background:var(--grey)"></i>No max capacity</span></div></div>
+      <div class="legend"><span><i style="background:var(--red)"></i>Minimum થી નીચે</span><span><i style="background:var(--orange)"></i>100–150%</span><span><i style="background:var(--yellow)"></i>150–200%</span><span><i style="background:var(--green)"></i>200%+ </span><span><i style="background:var(--grey)"></i>Minimum નથી</span></div></div>
     ${active.length ? ORDER.map(col => { const g = sorted.filter(s => colorOf(s.stock_pct) === col); return g.length ? `<div class="ind-group"><div class="ind-head c-${col}">${GROUP_LABEL[col]} <span class="muted">(${g.length})</span></div><div class="ind-grid">${g.map(s => {
       const c = colorOf(s.stock_pct);
       return `<div class="ind c-${c}" data-mat="${s.id}" title="Open history">
         <div class="t">${esc(s.name)} – ${size(s.size_mm)}</div>
-        <div class="bar"><span style="width:${Math.min(100, Math.max(0, n(s.stock_pct)))}%"></span></div>
-        <div class="m"><span>${fmt(s.available)} / ${s.max_capacity ? fmt(s.max_capacity) : '—'}</span><b>${s.stock_pct === null ? '—' : s.stock_pct + '%'}</b></div>
+        <div class="bar"><span style="width:${barWidth(s.stock_pct)}%"></span></div>
+        <div class="m"><span>Stock ${fmt(s.available)} · Min ${s.min_stock ? fmt(s.min_stock) : '—'}</span><b>${s.stock_pct === null ? '—' : s.stock_pct + '%'}</b></div>
         <div class="m"><span>With team: ${fmt(s.with_team)}</span><span>${colorName[c]}</span></div></div>`;
     }).join('')}</div></div>` : ''; }).join('') : '<div class="empty">No materials yet. Start from <a href="#/materials">Material Master</a>.</div>'}
   </div>
 
   <div class="grid g2">
-    <div class="panel"><div class="panel-head"><h3>Low Stock Alert</h3><a href="#/stock-in" class="btn small">+ Purchase</a></div>
-      ${table([{ k: 'name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'available', l: 'Available', f: 'num' }, { k: 'max_capacity', l: 'Max', f: 'num' }, { k: 'stock_pct', l: '%', f: v => `<span class="pill dot c-red">${v}%</span>` }], low, { empty: 'All materials are above 25% 👍', foot: false })}
+    <div class="panel"><div class="panel-head"><h3>Minimum Stock Alert</h3><a href="#/stock-in" class="btn small">+ Purchase</a></div>
+      ${table([{ k: 'name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'available', l: 'Available', f: 'num' }, { k: 'min_stock', l: 'Minimum', f: 'num' }, { k: 'shortage', l: 'ઓછો', f: v => `<b style="color:var(--red)">${fmt(v)}</b>`, numeric: 1 }], low, { empty: 'બધા material minimum stock થી ઉપર છે 👍', foot: false })}
     </div>
     <div class="panel"><div class="panel-head"><h3>Design-wise Material Consumption</h3><a href="#/design-report" class="btn small">Full report</a></div>
       ${designs.length ? `<div class="bars-list">${designs.map(d => `<div class="bl-row"><span><b>${esc(d.design_no)}</b> ${esc(d.design_name || '')}</span><div class="bar"><span style="width:${(d.qty / maxD) * 100}%"></span></div><span class="num">${fmt(d.qty)} pcs</span></div>`).join('')}</div>` : '<div class="empty">No consumption entered yet</div>'}
@@ -368,7 +371,7 @@ PAGES.dashboard = async (el) => {
     ${table([{ k: 'name', l: 'Team Member' }, { k: 'emp', l: 'Emp ID' }, { k: 'issued', l: 'Issued', f: 'num', total: 1 }, { k: 'used', l: 'Used', f: 'num', total: 1 }, { k: 'returned', l: 'Returned', f: 'num', total: 1 }, { k: 'pending', l: 'Pending', f: 'num', total: 1 }], mems, { empty: 'No material issued to team yet' })}
   </div>`;
   $$('.ind', el).forEach(d => d.onclick = () => location.hash = '#/history/' + d.dataset.mat);
-  liveRefresh(() => PAGES.dashboard(el));
+  liveRefresh(() => { PAGES.dashboard(el); loginMinimumAlert(); });
 };
 
 /* =====================================================================
@@ -378,7 +381,7 @@ PAGES.materials = async (el) => {
   await loadMasters();
   const stock = await fetchAll('v_material_stock', b => b.order('name').order('size_mm'));
   el.innerHTML = `
-  <div class="panel"><h3 id="matFormTitle">Add Material</h3><p class="sub">Each MM size is a separate stock item. Maximum Stock Capacity drives the colour indicator.</p>
+  <div class="panel"><h3 id="matFormTitle">Add Material</h3><p class="sub">Each MM size is a separate stock item. Stock <b>Minimum Stock</b> થી નીચે જાય એટલે software તમને જાણ કરશે.</p>
     <form id="matForm"><input type="hidden" name="id">
       <div class="form-grid">
         <label>Material Name *<input name="name" required placeholder="Brass Ball" list="matNames"></label>
@@ -386,7 +389,7 @@ PAGES.materials = async (el) => {
         <label>Category<input name="category" placeholder="Ball / Chain / Stone"></label>
         <label>Rate per Piece (₹)<input name="rate_per_piece" type="number" step="0.0001" min="0" value="0"></label>
         <label>Opening Stock (Pieces)<input name="opening_stock" type="number" min="0" step="1" value="0"></label>
-        <label>Maximum Stock Capacity *<input name="max_capacity" type="number" min="0" step="1" required value="0"></label>
+        <label>Minimum Stock (Pieces) *<input name="min_stock" type="number" min="0" step="1" required value="0"></label>
         <label>Status<select name="active"><option value="true">Active</option><option value="false">Inactive</option></select></label>
       </div>
       <datalist id="matNames">${[...new Set(S.materials.map(m => m.name))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>
@@ -399,8 +402,8 @@ PAGES.materials = async (el) => {
     { k: 'name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'category', l: 'Category' },
     { k: 'rate_per_piece', l: 'Rate/pc', f: 'money' }, { k: 'opening_stock', l: 'Opening', f: 'num' },
     { k: 'purchased', l: 'Purchased', f: 'num' }, { k: 'available', l: 'Available', f: 'num' },
-    { k: 'with_team', l: 'With Team', f: 'num' }, { k: 'max_capacity', l: 'Max Capacity', f: 'num' },
-    { k: 'stock_pct', l: 'Indicator', f: v => `<span class="pill dot c-${colorOf(v)}">${v === null ? '—' : v + '%'}</span>`, x: v => v === null ? '' : v + '%' },
+    { k: 'with_team', l: 'With Team', f: 'num' }, { k: 'min_stock', l: 'Minimum Stock', f: 'num' },
+    { k: 'stock_pct', l: 'Indicator', f: (v, r) => `<span class="pill dot c-${colorOf(v)}">${v === null ? '—' : r.below_min ? 'Minimum થી નીચે' : v + '%'}</span>`, x: (v, r) => v === null ? '' : r.below_min ? 'Below minimum' : v + '%' },
     { k: 'active', l: 'Status', f: v => v ? '<span class="pill on">Active</span>' : '<span class="pill off">Inactive</span>', x: v => v ? 'Active' : 'Inactive' },
     { k: 'id', l: '', noExport: 1, f: (v) => `<div class="row-actions"><button class="btn small" data-edit="${v}">Edit</button><a class="btn small" href="#/history/${v}">History</a>${S.isAdmin ? `<button class="btn small danger" data-del="${v}">Delete</button>` : ''}</div>` },
   ];
@@ -425,7 +428,7 @@ PAGES.materials = async (el) => {
   $('#matForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(e.target);
     const rec = { name: d.name, size_mm: n(d.size_mm), category: d.category || null, rate_per_piece: n(d.rate_per_piece),
-      opening_stock: Math.trunc(n(d.opening_stock)), max_capacity: Math.trunc(n(d.max_capacity)), active: d.active === 'true' };
+      opening_stock: Math.trunc(n(d.opening_stock)), min_stock: Math.trunc(n(d.min_stock)), active: d.active === 'true' };
     if (d.id) await q(sb.from('materials').update(rec).eq('id', d.id)); else await q(sb.from('materials').insert(rec));
     toast('Material saved', 'ok'); route();
   }); };
@@ -490,7 +493,7 @@ PAGES['stock-out'] = async (el) => {
   f.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(f);
     const no = await rpc('add_stock_out', { p_date: d.date, p_material_id: Number(d.material_id), p_qty: Math.trunc(n(d.qty)), p_purpose: d.purpose, p_remarks: d.remarks || null });
-    toast(`Out-stock saved: ${no}`, 'ok'); route();
+    toast(`Out-stock saved: ${no}`, 'ok'); await route(); loginMinimumAlert(); checkMinimum([d.material_id], 'Out-Stock પછી minimum stock alert');
   }); };
   const rows = list.map(p => ({ ...p, material: p.materials?.name, size_mm: p.materials?.size_mm }));
   const cols = [{ k: 'txn_no', l: 'Txn ID' }, { k: 'out_date', l: 'Date', f: 'date' }, { k: 'material', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' },
@@ -601,8 +604,13 @@ PAGES.issue = async (el) => {
     const no = await rpc('create_issue', { p_date: d.date, p_member_id: Number(d.member_id), p_design_no: d.design_no || null, p_remarks: d.remarks || null, p_items: lines });
     toast(`Issue saved: ${no}`, 'ok');
     await route();
-    openModal(`<h3>Issue saved</h3><p>Issue Number: <b>${esc(no)}</b></p><div class="form-actions"><button class="btn primary" id="slipNow">Print Issue Slip</button><button class="btn" data-close>Close</button></div>`);
+    const lowNow = (await q(sb.from('v_material_stock').select('id,name,size_mm,available,min_stock,shortage,below_min').in('id', [...new Set(lines.map(l => l.material_id))]))).filter(r => r.below_min);
+    openModal(`<h3>Issue saved</h3><p>Issue Number: <b>${esc(no)}</b></p>
+      ${lowNow.length ? `<div class="min-pop"><h3>⚠️ Minimum stock alert</h3><p>આ material હવે <b>Minimum Stock</b> થી નીચે ગયું છે:</p>
+        ${table([{ k: 'name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'available', l: 'હાલ સ્ટોક', f: 'num' }, { k: 'min_stock', l: 'Minimum', f: 'num' }, { k: 'shortage', l: 'ઓછો', f: v => `<b style="color:var(--red)">${fmt(v)}</b>`, numeric: 1 }], lowNow, { foot: false })}</div>` : ''}
+      <div class="form-actions"><button class="btn primary" id="slipNow">Print Issue Slip</button>${lowNow.length ? '<a class="btn" href="#/stock-in" data-close>ખરીદી (In-Stock) કરો</a>' : ''}<button class="btn" data-close>Close</button></div>`);
     $('#slipNow').onclick = () => { printIssueSlip(no); closeModal(); };
+    loginMinimumAlert();
   }); };
 
   const cols = [{ k: 'issue_no', l: 'Issue No' }, { k: 'issue_date', l: 'Date', f: 'date' }, { k: 'member_name', l: 'Team Member' }, { k: 'emp_code', l: 'Emp ID' },
@@ -632,6 +640,26 @@ async function printIssueSlip(issueNo) {
   exportPDF(`Material Issue Slip – ${issueNo}`,
     [{ k: 'material_name', l: 'Material' }, { k: 'size_mm', l: 'Size (MM)', f: 'size' }, { k: 'issued', l: 'Issued Pieces', f: 'num', total: 1 }],
     rows, `Date: ${dmy(r.issue_date)} · Team Member: ${r.member_name} (${r.emp_code}) · Branch: ${r.branch || '-'} · Design: ${r.design_no || '-'} · Issued by: ${r.created_by}`, win);
+}
+
+
+/* tell the user when a stock movement takes a material below its minimum */
+async function checkMinimum(materialIds, title) {
+  const ids = [...new Set(materialIds.map(Number))].filter(Boolean);
+  if (!ids.length) return;
+  const rows = await q(sb.from('v_material_stock').select('id,name,size_mm,available,min_stock,shortage,below_min').in('id', ids));
+  const low = rows.filter(r => r.below_min);
+  if (!low.length) return;
+  openModal(`<div class="min-pop"><h3>⚠️ ${esc(title || 'Minimum stock alert')}</h3>
+    <p>આ material હવે <b>Minimum Stock</b> થી નીચે ગયું છે:</p>
+    ${table([{ k: 'name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'available', l: 'હાલ સ્ટોક', f: 'num' }, { k: 'min_stock', l: 'Minimum', f: 'num' }, { k: 'shortage', l: 'ઓછો', f: v => `<b style="color:var(--red)">${fmt(v)}</b>`, numeric: 1 }], low, { foot: false })}
+    <div class="form-actions"><a class="btn primary" href="#/stock-in" data-close>ખરીદી (In-Stock) કરો</a><button class="btn" data-close>OK</button></div></div>`);
+}
+async function loginMinimumAlert() {
+  const rows = await q(sb.from('v_material_stock').select('id').eq('active', true).eq('below_min', true));
+  const badge = rows.length ? `<span class="nav-badge">${rows.length}</span>` : '';
+  const a = $('#nav a[data-route="dashboard"]'); if (a) { $('.nav-badge', a)?.remove(); a.insertAdjacentHTML('beforeend', badge); }
+  return rows.length;
 }
 
 /* pending issue lines of a member (used by Return & Consumption) */
@@ -893,14 +921,14 @@ PAGES.history = async (el, arg) => {
   const memRows = Object.values(byMem), desRows = Object.values(byDesign).sort((a, b) => b.qty - a.qty);
   $('#hBody').innerHTML = `
     <div class="summary-cards">
-      <div class="stat"><div class="k">Material</div><div class="v" style="font-size:16px">${esc(matLabel(s))}</div><div class="s"><span class="pill dot c-${c}">${s.stock_pct === null ? 'No max capacity' : s.stock_pct + '% · ' + colorName[c]}</span></div></div>
+      <div class="stat"><div class="k">Material</div><div class="v" style="font-size:16px">${esc(matLabel(s))}</div><div class="s"><span class="pill dot c-${c}">${s.stock_pct === null ? 'Minimum stock નથી' : s.stock_pct + '% · ' + colorName[c]}</span></div></div>
       <div class="stat"><div class="k">Opening</div><div class="v">${fmt(s.opening_stock)}</div></div>
       <div class="stat"><div class="k">Purchased</div><div class="v">${fmt(s.purchased)}</div></div>
       <div class="stat"><div class="k">Issued to team</div><div class="v">${fmt(s.issued)}</div></div>
       <div class="stat"><div class="k">Used in designs</div><div class="v">${fmt(s.consumed)}</div></div>
       <div class="stat"><div class="k">Returned</div><div class="v">${fmt(s.returned)}</div></div>
       <div class="stat"><div class="k">With team now</div><div class="v">${fmt(s.with_team)}</div></div>
-      <div class="stat"><div class="k">Available in company</div><div class="v">${fmt(s.available)}</div><div class="s">Max ${s.max_capacity ? fmt(s.max_capacity) : '—'}</div></div>
+      <div class="stat"><div class="k">Available in company</div><div class="v">${fmt(s.available)}</div><div class="s">Minimum ${s.min_stock ? fmt(s.min_stock) : '—'}</div></div>
     </div>
     <div class="panel"><h3>Quick answers</h3><ul class="qa">
       <li><span>1. Last purchased on</span><b>${lastP ? dmy(lastP.txn_date) : '—'}</b></li>
@@ -1216,7 +1244,8 @@ async function onSession(session) {
   renderNav();
   $('#app').classList.remove('hidden');
   initAI();
-  route();
+  await route();
+  loginMinimumAlert().then(c => { if (c) toast(`⚠️ ${c} material minimum stock થી નીચે છે – Dashboard જુઓ`, 'err'); }).catch(() => {});
 }
 
 let lastUser = undefined;
