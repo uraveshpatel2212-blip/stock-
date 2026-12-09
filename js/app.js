@@ -1027,18 +1027,20 @@ PAGES.users = async (el) => {
   if (!S.isAdmin) { el.innerHTML = '<div class="panel">Only admin can manage users.</div>'; return; }
   const users = await fetchAll('app_users', b => b.order('created_at'));
   el.innerHTML = `
-  <div class="panel"><h3>Allow a user</h3><p class="sub">Add the email of the person. They then create an account with this email on the sign-in page. Every transaction saves the user's name.</p>
+  <div class="panel"><h3>Allow a user</h3><p class="sub">Add the 10-digit mobile number (or email) of the person. They then create an account with this number on the sign-in page. Every transaction saves the user's name.</p>
     <form id="uForm"><div class="form-grid">
-      <label>Email *<input name="email" type="email" required></label>
+      <label>Mobile Number or Email *<input name="email" type="text" required placeholder="9876543210 અથવા name@gmail.com"></label>
       <label>Full Name *<input name="full_name" required></label>
       <label>Role<select name="role"><option value="staff">Staff (entries & reports)</option><option value="admin">Admin (also delete & users)</option></select></label>
     </div><div class="form-actions"><button class="btn primary">Save User</button></div></form></div>
-  <div class="panel"><h3>Users</h3>${table([{ k: 'email', l: 'Email' }, { k: 'full_name', l: 'Name' }, { k: 'role', l: 'Role' },
+  <div class="panel"><h3>Users</h3>${table([{ k: 'email', l: 'Mobile / Email', f: v => esc(showLogin(v)) }, { k: 'full_name', l: 'Name' }, { k: 'role', l: 'Role' },
     { k: 'active', l: 'Status', f: v => v ? '<span class="pill on">Active</span>' : '<span class="pill off">Blocked</span>' },
     { k: 'email', l: '', f: (v, r) => v === S.me.email ? '<span class="muted small">you</span>' : `<div class="row-actions"><button class="btn small" data-role="${esc(v)}">${r.role === 'admin' ? 'Make Staff' : 'Make Admin'}</button><button class="btn small" data-act="${esc(v)}">${r.active ? 'Block' : 'Unblock'}</button></div>` }], users, { foot: false })}</div>`;
   $('#uForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(e.target);
-    await q(sb.from('app_users').upsert({ email: d.email.toLowerCase(), full_name: d.full_name, role: d.role, active: true }));
+    const id = loginEmail(d.email);
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(id)) throw new Error('10 અંકનો મોબાઇલ નંબર અથવા સાચો email લખો');
+    await q(sb.from('app_users').upsert({ email: id, full_name: d.full_name, role: d.role, active: true }));
     toast('User saved', 'ok'); route();
   }); };
   $$('[data-role]', el).forEach(b => b.onclick = () => busy(b, async () => {
@@ -1178,6 +1180,15 @@ function initAI() {
 /* =====================================================================
    AUTH
    ===================================================================== */
+
+/* login id: a 10-digit mobile number is stored as <number>@jalaram.local */
+const MOBILE_DOMAIN = '@jalaram.local';
+function loginEmail(v) {
+  const t = String(v || '').trim().toLowerCase();
+  const digits = t.replace(/[\s\-+]/g, '').replace(/^91(?=\d{10}$)/, '');
+  return /^\d{10}$/.test(digits) ? digits + MOBILE_DOMAIN : t;
+}
+const showLogin = e => String(e || '').endsWith(MOBILE_DOMAIN) ? e.replace(MOBILE_DOMAIN, '') : e;
 let signUpMode = false;
 $('#authToggle').onclick = e => {
   e.preventDefault(); signUpMode = !signUpMode;
@@ -1193,20 +1204,20 @@ $('#authForm').onsubmit = async e => {
   msg.className = 'msg'; msg.textContent = 'Please wait…'; btn.disabled = true;
   try {
     if (signUpMode) {
-      const { data, error } = await sb.auth.signUp({ email: d.email, password: d.password, options: { data: { full_name: d.full_name }, emailRedirectTo: location.origin } });
+      const { data, error } = await sb.auth.signUp({ email: loginEmail(d.email), password: d.password, options: { data: { full_name: d.full_name }, emailRedirectTo: location.origin } });
       if (error) throw error;
       if (!data.session) {
         // approved users are confirmed automatically – sign them straight in
-        const r = await sb.auth.signInWithPassword({ email: d.email, password: d.password });
+        const r = await sb.auth.signInWithPassword({ email: loginEmail(d.email), password: d.password });
         if (r.error) { msg.className = 'msg ok'; msg.textContent = 'Account created. Ask the admin to add your email in Users, then sign in.'; }
         else msg.textContent = '';
       }
     } else {
-      const { error } = await sb.auth.signInWithPassword({ email: d.email, password: d.password });
+      const { error } = await sb.auth.signInWithPassword({ email: loginEmail(d.email), password: d.password });
       if (error) throw error;
       msg.textContent = '';
     }
-  } catch (err) { msg.className = 'msg err'; msg.textContent = err.message; }
+  } catch (err) { msg.className = 'msg err'; msg.textContent = /invalid login/i.test(err.message) ? 'મોબાઇલ નંબર / email અથવા password ખોટો છે' : err.message; }
   finally { btn.disabled = false; }
 };
 $('#logoutBtn').onclick = () => sb.auth.signOut();
@@ -1219,10 +1230,10 @@ async function onSession(session) {
   if (!session) { $('#auth').classList.remove('hidden'); return; }
   const email = session.user.email.toLowerCase();
   const ok = await rpc('is_app_user').catch(() => false);
-  if (!ok) { $('#pendingEmail').textContent = email; $('#pending').classList.remove('hidden'); return; }
+  if (!ok) { $('#pendingEmail').textContent = showLogin(email); $('#pending').classList.remove('hidden'); return; }
   const me = (await q(sb.from('app_users').select('*').eq('email', email)))[0];
   S.me = me; S.isAdmin = me?.role === 'admin';
-  $('#whoami').textContent = `${me?.full_name || email} · ${me?.role}`;
+  $('#whoami').textContent = `${me?.full_name || showLogin(email)} · ${me?.role}`;
   $('#todayLbl').textContent = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
   renderNav();
   $('#app').classList.remove('hidden');
