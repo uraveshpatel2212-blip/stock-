@@ -1051,6 +1051,62 @@ PAGES.users = async (el) => {
   }));
 };
 
+
+/* =====================================================================
+   AI ASSISTANT (bottom-right). Server function /api/chat keeps the OpenAI key secret.
+   ===================================================================== */
+const AI = { msgs: [], busy: false };
+const AI_SUGGEST = ['આજે કયો સ્ટોક ઓછો (RED) છે?', 'કંપનીમાં કેટલા રૂપિયાનો સ્ટોક છે?', 'કોની પાસે કેટલો માલ બાકી છે?', 'J001 ડિઝાઇનમાં કયું મટિરિયલ વપરાયું?'];
+function mdLite(t) {
+  const lines = esc(t).split('\n'); let html = '', inList = false, table = [];
+  const flushTable = () => {
+    if (!table.length) return;
+    const rows = table.filter(r => !/^\|?\s*:?-{2,}/.test(r)).map(r => r.replace(/^\||\|$/g, '').split('|').map(c => c.trim()));
+    html += `<div class="table-wrap"><table>${rows.map((r, i) => `<tr>${r.map(c => i ? `<td>${c}</td>` : `<th>${c}</th>`).join('')}</tr>`).join('')}</table></div>`;
+    table = [];
+  };
+  for (const raw of lines) {
+    const l = raw.replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+    if (/^\s*\|.*\|\s*$/.test(raw)) { if (inList) { html += '</ul>'; inList = false; } table.push(l.trim()); continue; }
+    flushTable();
+    const m = l.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)/);
+    if (m) { if (!inList) { html += '<ul>'; inList = true; } html += `<li>${m[1]}</li>`; continue; }
+    if (inList) { html += '</ul>'; inList = false; }
+    html += l.trim() ? `<p>${l.replace(/^#+\s*/, '')}</p>` : '';
+  }
+  flushTable(); if (inList) html += '</ul>';
+  return html;
+}
+function aiRender() {
+  const box = $('#aiMsgs');
+  box.innerHTML = (AI.msgs.length ? '' : `<div class="ai-msg bot"><p>નમસ્તે ${esc(S.me?.full_name || '')} 🙏<br>હું તમારા સ્ટોક, ટીમ, ડિઝાઇન અને રિપોર્ટ વિશે જવાબ આપી શકું છું.</p></div>
+      <div class="ai-chips">${AI_SUGGEST.map(q => `<button type="button" class="ai-chip">${esc(q)}</button>`).join('')}</div>`)
+    + AI.msgs.map(m => `<div class="ai-msg ${m.role === 'user' ? 'me' : 'bot'}">${m.role === 'user' ? `<p>${esc(m.content)}</p>` : mdLite(m.content)}</div>`).join('')
+    + (AI.busy ? '<div class="ai-msg bot"><p class="ai-typing"><span></span><span></span><span></span></p></div>' : '');
+  $$('.ai-chip', box).forEach(b => b.onclick = () => aiAsk(b.textContent));
+  box.scrollTop = box.scrollHeight;
+}
+async function aiAsk(text) {
+  text = String(text || '').trim(); if (!text || AI.busy) return;
+  AI.msgs.push({ role: 'user', content: text }); AI.busy = true; aiRender();
+  try {
+    const { data } = await sb.auth.getSession();
+    const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (data.session?.access_token || '') },
+      body: JSON.stringify({ messages: AI.msgs.slice(-12) }) });
+    const j = await r.json().catch(() => ({}));
+    AI.msgs.push({ role: 'assistant', content: r.ok ? (j.reply || '…') : '⚠️ ' + (j.error || `Error ${r.status}`) });
+  } catch (e) { AI.msgs.push({ role: 'assistant', content: '⚠️ ' + e.message }); }
+  AI.busy = false; aiRender();
+}
+function initAI() {
+  $('#aiFab').classList.remove('hidden');
+  if (initAI.done) return; initAI.done = true;
+  $('#aiFab').onclick = () => { $('#aiPanel').classList.remove('hidden'); $('#aiFab').classList.add('hidden'); aiRender(); $('#aiInput').focus(); };
+  $('#aiClose').onclick = () => { $('#aiPanel').classList.add('hidden'); $('#aiFab').classList.remove('hidden'); };
+  $('#aiForm').onsubmit = e => { e.preventDefault(); const v = $('#aiInput').value; $('#aiInput').value = ''; aiAsk(v); };
+  $('#aiInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#aiForm').requestSubmit(); } });
+}
+
 /* =====================================================================
    AUTH
    ===================================================================== */
@@ -1091,6 +1147,7 @@ $('#pendingLogout').onclick = () => sb.auth.signOut();
 async function onSession(session) {
   S.session = session;
   ['auth', 'pending', 'app'].forEach(id => $('#' + id).classList.add('hidden'));
+  $('#aiFab').classList.add('hidden'); $('#aiPanel').classList.add('hidden'); AI.msgs = [];
   if (!session) { $('#auth').classList.remove('hidden'); return; }
   const email = session.user.email.toLowerCase();
   const ok = await rpc('is_app_user').catch(() => false);
@@ -1101,6 +1158,7 @@ async function onSession(session) {
   $('#todayLbl').textContent = new Date().toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
   renderNav();
   $('#app').classList.remove('hidden');
+  initAI();
   route();
 }
 

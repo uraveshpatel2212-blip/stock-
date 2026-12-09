@@ -61,6 +61,14 @@
   <div id="modal" class="modal hidden"><div class="modal-card"><div id="modalBody"></div></div></div>
   <div id="toasts" class="toasts"></div>
 
+  <!-- AI assistant -->
+  <button id="aiFab" class="ai-fab hidden" title="AI Assistant">🤖 <span>AI</span></button>
+  <section id="aiPanel" class="ai-panel hidden" aria-label="AI Assistant">
+    <header class="ai-head"><b>🤖 Jalaram AI</b><span class="muted small">stock વિશે કંઈ પણ પૂછો</span><button id="aiClose" class="icon-x" title="Close">✕</button></header>
+    <div id="aiMsgs" class="ai-msgs"></div>
+    <form id="aiForm" class="ai-form"><textarea id="aiInput" rows="1" placeholder="પ્રશ્ન લખો… (Enter = send)"></textarea><button class="btn primary" id="aiSend">➤</button></form>
+  </section>
+
   <script src="js/config.js"></script>
   <script src="js/app.js"></script>
 </body>
