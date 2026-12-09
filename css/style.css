@@ -229,3 +229,16 @@ td input { padding: 5px 8px; }
 .ai-voice { display: flex; align-items: center; gap: 8px; padding: 6px 12px; background: #fff3f3; border-top: 1px solid #f0c3c3; font-size: 12.5px; color: #9a3b3b; }
 .ai-voice span#aiVoiceTxt { flex: 1; }
 .ai-voice .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); animation: aiDot 1s infinite; }
+
+/* vendors & whatsapp order */
+label.inline { flex-direction: row; align-items: center; gap: 6px; margin: 0; font-weight: 500; }
+label.inline input { width: auto; }
+.order-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; }
+.order-card { border: 1px solid var(--line); border-left: 5px solid #25d366; border-radius: 10px; padding: 12px 14px; background: #fff; }
+.order-card.warn { border-left-color: var(--orange); background: #fffaf2; }
+.order-card .oc-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+.order-card ul { margin: 8px 0 12px; padding-left: 18px; font-size: 13px; }
+.btn.wa { background: #25d366; border-color: #25d366; width: 100%; }
+.btn.wa:hover { background: #1ebe5a; }
+.min-alert { background: #fff1f1; border: 1px solid #f0b9b9; color: #8f2f2f; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px; }
+.min-alert a { color: var(--red); font-weight: 600; }

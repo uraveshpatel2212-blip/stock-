@@ -6,7 +6,7 @@
 const CFG = window.APP_CONFIG;
 const sb = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseKey);
 
-const S = { session: null, me: null, isAdmin: false, materials: [], members: [], designs: [], channel: null };
+const S = { session: null, me: null, isAdmin: false, materials: [], members: [], designs: [], suppliers: [], channel: null };
 
 /* ---------------------------- helpers ---------------------------- */
 const $ = (s, el = document) => el.querySelector(s);
@@ -169,14 +169,21 @@ function bindExport(root, id, getter) {
 
 /* ---------------------------- shared data ---------------------------- */
 async function loadMasters() {
-  const [mats, mems, des] = await Promise.all([
+  const [mats, mems, des, sups] = await Promise.all([
     fetchAll('materials', b => b.order('name').order('size_mm')),
     fetchAll('team_members', b => b.order('name')),
     fetchAll('designs', b => b.order('design_no')),
+    fetchAll('suppliers', b => b.order('name')),
   ]);
-  S.materials = mats; S.members = mems; S.designs = des;
+  S.materials = mats; S.members = mems; S.designs = des; S.suppliers = sups;
 }
 const matById = id => S.materials.find(m => m.id === Number(id));
+const supById = id => S.suppliers.find(x => x.id === Number(id));
+function supplierOptions(selected = '', placeholder = '— વેપારી પસંદ કરો —') {
+  return `<option value="">${placeholder}</option>` + S.suppliers.filter(x => x.active || String(x.id) === String(selected))
+    .map(x => `<option value="${x.id}" ${String(selected) === String(x.id) ? 'selected' : ''}>${esc(x.name)} (${esc(x.whatsapp)})</option>`).join('');
+}
+const waLink = (num, text) => `https://wa.me/91${num}?text=${encodeURIComponent(text)}`;
 const memById = id => S.members.find(m => m.id === Number(id));
 
 function materialOptions(selected = '', { activeOnly = true, placeholder = 'Select material' } = {}) {
@@ -256,6 +263,8 @@ const NAV = [
   ['dashboard', '◧', 'Dashboard'],
   ['Stock'],
   ['materials', '◈', 'Material Master'],
+  ['vendors', '🏪', 'Vendors (વેપારી)'],
+  ['order', '📲', 'WhatsApp Order'],
   ['stock-in', '↓', 'Material In-Stock'],
   ['stock-out', '↑', 'Material Out-Stock'],
   ['history', '☰', 'Material History'],
@@ -357,7 +366,7 @@ PAGES.dashboard = async (el) => {
   </div>
 
   <div class="grid g2">
-    <div class="panel"><div class="panel-head"><h3>Low Stock Alert</h3><a href="#/stock-in" class="btn small">+ Purchase</a></div>
+    <div class="panel"><div class="panel-head"><h3>Low Stock Alert</h3><div class="toolbar"><a href="#/order" class="btn small primary">📲 WhatsApp Order</a><a href="#/stock-in" class="btn small">+ Purchase</a></div></div>
       ${table([{ k: 'name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'available', l: 'Available', f: 'num' }, { k: 'max_capacity', l: 'Max', f: 'num' }, { k: 'stock_pct', l: '%', f: v => `<span class="pill dot c-red">${v}%</span>` }], low, { empty: 'All materials are above 25% 👍', foot: false })}
     </div>
     <div class="panel"><div class="panel-head"><h3>Design-wise Material Consumption</h3><a href="#/design-report" class="btn small">Full report</a></div>
@@ -387,6 +396,7 @@ PAGES.materials = async (el) => {
         <label>Rate per Piece (₹)<input name="rate_per_piece" type="number" step="0.0001" min="0" value="0"></label>
         <label>Opening Stock (Pieces)<input name="opening_stock" type="number" min="0" step="1" value="0"></label>
         <label>Maximum Stock Capacity *<input name="max_capacity" type="number" min="0" step="1" required value="0"></label>
+        <label>Main Vendor (વેપારી)<select name="supplier_id">${supplierOptions()}</select></label>
         <label>Status<select name="active"><option value="true">Active</option><option value="false">Inactive</option></select></label>
       </div>
       <datalist id="matNames">${[...new Set(S.materials.map(m => m.name))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>
@@ -401,6 +411,7 @@ PAGES.materials = async (el) => {
     { k: 'purchased', l: 'Purchased', f: 'num' }, { k: 'available', l: 'Available', f: 'num' },
     { k: 'with_team', l: 'With Team', f: 'num' }, { k: 'max_capacity', l: 'Max Capacity', f: 'num' },
     { k: 'stock_pct', l: 'Indicator', f: v => `<span class="pill dot c-${colorOf(v)}">${v === null ? '—' : v + '%'}</span>`, x: v => v === null ? '' : v + '%' },
+    { k: 'id', l: 'Vendor', f: v => esc(supById(matById(v)?.supplier_id)?.name || '—'), x: v => supById(matById(v)?.supplier_id)?.name || '' },
     { k: 'active', l: 'Status', f: v => v ? '<span class="pill on">Active</span>' : '<span class="pill off">Inactive</span>', x: v => v ? 'Active' : 'Inactive' },
     { k: 'id', l: '', noExport: 1, f: (v) => `<div class="row-actions"><button class="btn small" data-edit="${v}">Edit</button><a class="btn small" href="#/history/${v}">History</a>${S.isAdmin ? `<button class="btn small danger" data-del="${v}">Delete</button>` : ''}</div>` },
   ];
@@ -425,10 +436,151 @@ PAGES.materials = async (el) => {
   $('#matForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(e.target);
     const rec = { name: d.name, size_mm: n(d.size_mm), category: d.category || null, rate_per_piece: n(d.rate_per_piece),
-      opening_stock: Math.trunc(n(d.opening_stock)), max_capacity: Math.trunc(n(d.max_capacity)), active: d.active === 'true' };
+      opening_stock: Math.trunc(n(d.opening_stock)), max_capacity: Math.trunc(n(d.max_capacity)), active: d.active === 'true',
+      supplier_id: d.supplier_id ? Number(d.supplier_id) : null };
     if (d.id) await q(sb.from('materials').update(rec).eq('id', d.id)); else await q(sb.from('materials').insert(rec));
     toast('Material saved', 'ok'); route();
   }); };
+};
+
+/* =====================================================================
+   VENDORS (વેપારી) – name + WhatsApp number
+   ===================================================================== */
+PAGES.vendors = async (el) => {
+  await loadMasters();
+  const orders = await fetchAll('purchase_orders', b => b.order('created_at', { ascending: false }));
+  el.innerHTML = `
+  <div class="panel"><h3 id="vTitle">વેપારી ઉમેરો (Add Vendor)</h3><p class="sub">અહીં ઉમેરેલા વેપારીને <b>WhatsApp Order</b> પેજમાંથી એક ક્લિકમાં ઓર્ડર મોકલી શકાશે.</p>
+    <form id="vForm"><input type="hidden" name="id"><div class="form-grid">
+      <label>વેપારીનું નામ (Vendor Name) *<input name="name" required></label>
+      <label>WhatsApp Mobile Number *<input name="whatsapp" required inputmode="numeric" placeholder="10 અંકનો નંબર"></label>
+      <label>Contact Person<input name="contact_person"></label>
+      <label>City / Area<input name="city"></label>
+      <label>Notes<input name="notes" placeholder="શું આપે છે, ભાવ વગેરે"></label>
+      <label>Status<select name="active"><option value="true">Active</option><option value="false">Inactive</option></select></label>
+    </div><div class="form-actions"><button class="btn primary">Save Vendor</button><button class="btn" type="reset" id="vReset">Clear</button></div></form></div>
+  <div class="panel"><div class="panel-head"><h3>Vendors (${S.suppliers.length})</h3><input id="vSearch" placeholder="Search…" style="max-width:220px">${exportButtons('ven')}</div><div id="vTable"></div></div>`;
+  const matCount = id => S.materials.filter(m => m.supplier_id === id).length;
+  const cols = [{ k: 'name', l: 'Vendor' }, { k: 'whatsapp', l: 'WhatsApp', f: v => `<a href="${waLink(v, 'નમસ્તે')}" target="_blank" rel="noopener">📲 ${esc(v)}</a>`, x: v => v },
+    { k: 'contact_person', l: 'Contact' }, { k: 'city', l: 'City' },
+    { k: 'id', l: 'Materials', f: v => fmt(matCount(v)), x: v => matCount(v), numeric: 1 },
+    { k: 'id', l: 'Orders sent', f: v => fmt(orders.filter(o => o.supplier_id === v).length), x: v => orders.filter(o => o.supplier_id === v).length, numeric: 1 },
+    { k: 'notes', l: 'Notes' },
+    { k: 'active', l: 'Status', f: v => v ? '<span class="pill on">Active</span>' : '<span class="pill off">Inactive</span>', x: v => v ? 'Active' : 'Inactive' },
+    { k: 'id', l: '', noExport: 1, f: v => `<div class="row-actions"><button class="btn small" data-edit="${v}">Edit</button>${S.isAdmin ? `<button class="btn small danger" data-del="${v}">Delete</button>` : ''}</div>` }];
+  let rows = S.suppliers;
+  const draw = () => {
+    const t = $('#vSearch').value;
+    rows = S.suppliers.filter(x => matches(`${x.name} ${x.whatsapp} ${x.contact_person || ''} ${x.city || ''}`, t));
+    $('#vTable').innerHTML = table(cols, rows, { foot: false, empty: 'હજુ કોઈ વેપારી ઉમેર્યો નથી' });
+    $$('[data-edit]', el).forEach(b => b.onclick = () => {
+      const v = supById(b.dataset.edit), f = $('#vForm');
+      Object.entries(v).forEach(([k, val]) => { if (f.elements[k]) f.elements[k].value = String(val ?? ''); });
+      $('#vTitle').textContent = 'Edit Vendor: ' + v.name; window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    $$('[data-del]', el).forEach(b => b.onclick = () => busy(b, async () => {
+      if (!confirm('આ વેપારી કાઢી નાખવો છે?')) return;
+      await q(sb.from('suppliers').delete().eq('id', b.dataset.del)); toast('Vendor deleted', 'ok'); route();
+    }));
+  };
+  $('#vSearch').oninput = draw; draw();
+  bindExport(el, 'ven', () => ({ title: 'Vendors', cols, rows }));
+  $('#vReset').onclick = () => { $('#vForm').elements.id.value = ''; $('#vTitle').textContent = 'વેપારી ઉમેરો (Add Vendor)'; };
+  $('#vForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(e.target);
+    const num = d.whatsapp.replace(/[\s\-+]/g, '').replace(/^(91|0)(?=\d{10}$)/, '');
+    if (!/^\d{10}$/.test(num)) throw new Error('WhatsApp નંબર 10 અંકનો લખો');
+    const rec = { name: d.name, whatsapp: num, contact_person: d.contact_person || null, city: d.city || null, notes: d.notes || null, active: d.active === 'true' };
+    if (d.id) await q(sb.from('suppliers').update(rec).eq('id', d.id)); else await q(sb.from('suppliers').insert(rec));
+    toast('Vendor saved', 'ok'); route();
+  }); };
+};
+
+/* =====================================================================
+   WHATSAPP ORDER – materials running short → message to vendor
+   ===================================================================== */
+PAGES.order = async (el) => {
+  await loadMasters();
+  const [stock, orders] = await Promise.all([
+    fetchAll('v_material_stock', b => b.eq('active', true).order('name').order('size_mm')),
+    fetchAll('purchase_orders', b => b.order('created_at', { ascending: false })),
+  ]);
+  const short = s => s.stock_pct !== null && s.stock_pct < 50;          // RED + ORANGE
+  const suggest = s => s.max_capacity > 0 ? Math.max(0, s.max_capacity - s.available) : 0;
+  const state = {};                                                     // id -> {on, qty, sup}
+  stock.forEach(s => { state[s.id] = { on: short(s) && suggest(s) > 0, qty: suggest(s), sup: matById(s.id)?.supplier_id || '' }; });
+  el.innerHTML = `
+  ${S.suppliers.length ? '' : `<div class="min-alert">પહેલાં <a href="#/vendors">Vendors (વેપારી)</a> પેજમાં તમારા વેપારી અને WhatsApp નંબર ઉમેરો.</div>`}
+  <div class="panel"><div class="panel-head"><h3>1. શું મંગાવવું છે?</h3>
+      <label class="inline"><input type="checkbox" id="oAll"> બધા material બતાવો</label></div>
+    <p class="sub">લાલ અને ઓરેન્જ (ખૂટતા) material આપમેળે પસંદ થયા છે. જથ્થો = Max Capacity − હાલનો સ્ટોક. જથ્થો અને વેપારી બદલી શકો છો.</p>
+    <div id="oTable"></div></div>
+  <div class="panel"><h3>2. વેપારી પ્રમાણે ઓર્ડર – WhatsApp પર મોકલો</h3><p class="sub">📲 બટન દબાવો એટલે WhatsApp ખુલશે અને મેસેજ લખાયેલો હશે. ત્યાં <b>Send</b> દબાવો.</p>
+    <div id="oCards"></div></div>
+  <div class="panel"><div class="panel-head"><h3>મોકલેલા ઓર્ડર (Order History)</h3>${exportButtons('poh')}</div><div id="oHist"></div></div>`;
+
+  const drawTable = () => {
+    const all = $('#oAll').checked;
+    const list = stock.filter(s => all || short(s) || state[s.id].on);
+    $('#oTable').innerHTML = list.length ? `<div class="table-wrap"><table><thead><tr><th></th><th>Material</th><th>Size</th><th class="num">હાલ સ્ટોક</th><th class="num">Max</th><th>Indicator</th><th class="num">મંગાવવાનો જથ્થો</th><th>Vendor</th></tr></thead><tbody>
+      ${list.map(s => { const st = state[s.id]; return `<tr>
+        <td><input type="checkbox" data-on="${s.id}" ${st.on ? 'checked' : ''}></td>
+        <td>${esc(s.name)}</td><td>${size(s.size_mm)}</td><td class="num">${fmt(s.available)}</td><td class="num">${s.max_capacity ? fmt(s.max_capacity) : '—'}</td>
+        <td><span class="pill dot c-${colorOf(s.stock_pct)}">${s.stock_pct === null ? '—' : s.stock_pct + '%'}</span></td>
+        <td class="num"><input type="number" min="1" step="1" data-qty="${s.id}" value="${st.qty || ''}" style="width:110px"></td>
+        <td><select data-sup="${s.id}">${supplierOptions(st.sup)}</select></td></tr>`; }).join('')}
+      </tbody></table></div>` : '<div class="table-wrap"><div class="empty">કોઈ material ખૂટતું નથી 👍 – "બધા material બતાવો" થી જાતે પસંદ કરી શકો.</div></div>';
+    $$('[data-on]', el).forEach(i => i.onchange = () => { state[i.dataset.on].on = i.checked; drawCards(); });
+    $$('[data-qty]', el).forEach(i => i.oninput = () => { state[i.dataset.qty].qty = Math.trunc(n(i.value)); if (state[i.dataset.qty].qty > 0) { state[i.dataset.qty].on = true; $(`[data-on="${i.dataset.qty}"]`, el).checked = true; } drawCards(); });
+    $$('[data-sup]', el).forEach(i => i.onchange = () => { state[i.dataset.sup].sup = i.value; drawCards(); });
+    drawCards();
+  };
+
+  const buildMessage = (sup, items, orderNo) => {
+    const lines = items.map((it, i) => `${i + 1}. ${it.material} – ${n(it.size_mm)} MM – ${fmt(it.qty)} નંગ`).join('\n');
+    return `નમસ્તે ${sup.contact_person || sup.name} 🙏\n\n*${CFG.companyName}* તરફથી ઓર્ડર:\n\n${lines}\n\nકૃપા કરીને માલ ક્યારે મળશે તે જણાવશો.\nધન્યવાદ 🙏\n\nOrder No: ${orderNo} · તારીખ: ${dmy(today())}`;
+  };
+
+  const drawCards = () => {
+    const picked = stock.filter(s => state[s.id].on && state[s.id].qty > 0);
+    const groups = {};
+    picked.forEach(s => { const k = state[s.id].sup || 'none'; (groups[k] ||= []).push(s); });
+    const keys = Object.keys(groups).sort((a, b) => (a === 'none') - (b === 'none'));
+    $('#oCards').innerHTML = keys.length ? `<div class="order-cards">${keys.map(k => {
+      const sup = supById(k), items = groups[k];
+      return `<div class="order-card ${sup ? '' : 'warn'}"><div class="oc-head"><b>${sup ? '🏪 ' + esc(sup.name) : '⚠️ વેપારી પસંદ કર્યો નથી'}</b>${sup ? `<span class="muted small">📱 ${esc(sup.whatsapp)}</span>` : ''}</div>
+        <ul>${items.map(s => `<li>${esc(s.name)} – ${size(s.size_mm)} – <b>${fmt(state[s.id].qty)}</b> નંગ</li>`).join('')}</ul>
+        ${sup ? `<button class="btn primary wa" data-send="${k}">📲 WhatsApp પર મોકલો</button>` : '<p class="small muted">ઉપરના ટેબલમાં Vendor પસંદ કરો.</p>'}</div>`;
+    }).join('')}</div>` : '<div class="empty">ઉપરના ટેબલમાંથી material પસંદ કરો.</div>';
+    $$('[data-send]', el).forEach(b => b.onclick = () => sendOrder(b.dataset.send, groups[b.dataset.send], b));
+  };
+
+  const sendOrder = async (supId, items, btn) => {
+    const sup = supById(supId);
+    const win = window.open('', '_blank');                  // open now so the browser does not block it
+    btn.disabled = true;
+    try {
+      const its = items.map(s => ({ material_id: s.id, material: s.name, size_mm: n(s.size_mm), qty: state[s.id].qty }));
+      const [row] = await q(sb.from('purchase_orders').insert({ supplier_id: sup.id, supplier_name: sup.name, whatsapp: sup.whatsapp, items: its, message: '-' }).select());
+      const msg = buildMessage(sup, its, row.order_no);
+      await q(sb.from('purchase_orders').update({ message: msg }).eq('id', row.id)).catch(() => {});
+      const url = waLink(sup.whatsapp, msg);
+      if (win) win.location.href = url; else location.href = url;
+      toast(`${row.order_no} – ${sup.name} ને WhatsApp ખુલ્યું`, 'ok');
+      items.forEach(s => { state[s.id].on = false; });
+      orders.unshift({ ...row, message: msg }); drawTable(); drawHist();
+    } catch (e) { if (win) win.close(); toast(errMsg(e), 'err'); }
+    finally { btn.disabled = false; }
+  };
+
+  const histCols = [{ k: 'order_no', l: 'Order No' }, { k: 'order_date', l: 'Date', f: 'date' }, { k: 'supplier_name', l: 'Vendor' }, { k: 'whatsapp', l: 'WhatsApp' },
+    { k: 'items', l: 'Items', f: v => esc((v || []).map(i => `${i.material} ${i.size_mm} MM × ${fmt(i.qty)}`).join(', ')), x: v => (v || []).map(i => `${i.material} ${i.size_mm} MM x ${i.qty}`).join(', ') },
+    { k: 'created_by', l: 'User' },
+    { k: 'id', l: '', noExport: 1, f: (v, r) => `<a class="btn small" target="_blank" rel="noopener" href="${waLink(r.whatsapp, r.message)}">📲 ફરી મોકલો</a>` }];
+  const drawHist = () => { $('#oHist').innerHTML = table(histCols, orders, { foot: false, empty: 'હજુ કોઈ ઓર્ડર મોકલ્યો નથી' }); };
+  bindExport(el, 'poh', () => ({ title: 'WhatsApp Order History', cols: histCols, rows: orders }));
+  $('#oAll').onchange = drawTable;
+  drawTable(); drawHist();
 };
 
 /* =====================================================================
@@ -450,7 +602,7 @@ PAGES['stock-in'] = async (el) => {
       <label>Remarks<input name="remarks"></label>
       <label>Current Available<input id="pAvail" readonly></label>
     </div>
-    <datalist id="parties">${[...new Set(list.map(p => p.party_name).filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+    <datalist id="parties">${[...new Set([...S.suppliers.map(x => x.name), ...list.map(p => p.party_name)].filter(Boolean))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>
     <div class="form-actions"><button class="btn primary">Save Purchase</button></div></form></div>
   <div class="panel"><div class="panel-head"><h3>Purchase Entries</h3>${exportButtons('pur')}</div><div id="pTable"></div></div>`;
   const f = $('#pForm');
