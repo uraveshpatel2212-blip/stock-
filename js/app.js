@@ -268,8 +268,6 @@ const NAV = [
   ['Reports'],
   ['design-report', '◆', 'Design-wise Usage'],
   ['reports', '⬇', 'Reports & Export'],
-  ['Admin'],
-  ['users', '⚙', 'Users', true],
 ];
 const PAGES = {};
 
@@ -1189,34 +1187,14 @@ function loginEmail(v) {
   return /^\d{10}$/.test(digits) ? digits + MOBILE_DOMAIN : t;
 }
 const showLogin = e => String(e || '').endsWith(MOBILE_DOMAIN) ? e.replace(MOBILE_DOMAIN, '') : e;
-let signUpMode = false;
-$('#authToggle').onclick = e => {
-  e.preventDefault(); signUpMode = !signUpMode;
-  $('#authTitle').textContent = signUpMode ? 'Create account' : 'Sign in';
-  $('#authBtn').textContent = signUpMode ? 'Create account' : 'Sign in';
-  $('#authToggle').textContent = signUpMode ? 'Already have an account? Sign in' : 'New user? Create account';
-  $$('.signup-only').forEach(x => x.classList.toggle('hidden', !signUpMode));
-  $('#authMsg').textContent = '';
-};
 $('#authForm').onsubmit = async e => {
   e.preventDefault();
   const d = formData(e.target), msg = $('#authMsg'), btn = $('#authBtn');
   msg.className = 'msg'; msg.textContent = 'Please wait…'; btn.disabled = true;
   try {
-    if (signUpMode) {
-      const { data, error } = await sb.auth.signUp({ email: loginEmail(d.email), password: d.password, options: { data: { full_name: d.full_name }, emailRedirectTo: location.origin } });
-      if (error) throw error;
-      if (!data.session) {
-        // approved users are confirmed automatically – sign them straight in
-        const r = await sb.auth.signInWithPassword({ email: loginEmail(d.email), password: d.password });
-        if (r.error) { msg.className = 'msg ok'; msg.textContent = 'Account created. Ask the admin to add your email in Users, then sign in.'; }
-        else msg.textContent = '';
-      }
-    } else {
-      const { error } = await sb.auth.signInWithPassword({ email: loginEmail(d.email), password: d.password });
-      if (error) throw error;
-      msg.textContent = '';
-    }
+    const { error } = await sb.auth.signInWithPassword({ email: loginEmail(d.email), password: d.password });
+    if (error) throw error;
+    msg.textContent = '';
   } catch (err) { msg.className = 'msg err'; msg.textContent = /invalid login/i.test(err.message) ? 'મોબાઇલ નંબર / email અથવા password ખોટો છે' : err.message; }
   finally { btn.disabled = false; }
 };
