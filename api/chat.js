@@ -121,17 +121,15 @@ const TOOLS = {
       return { count: rows.length, total_pieces: rows.reduce((s, r) => s + r.pieces, 0), total_amount_rs: r2(rows.reduce((s, r) => s + r.amount_rs, 0)), purchases: rows.slice(0, MAX_ROWS) };
     },
   },
-  get_chain: {
-    description: 'Chain (separate Chain Master, stock in meters): roll stock, purchases, cutting jobs, cut pieces by inch size with cost per piece and value. Use for any chain / cutting / chain pieces question.',
+  get_chain_pieces: {
+    description: 'Chain cutting: cut chain pieces stock by inch size (available, received, used, max capacity, %), and cutting jobs (meters sent, worker, labour, pieces back, meters pending).',
     parameters: { type: 'object', properties: { chain: { type: 'string', description: 'chain name; empty = all' } } },
     run: async (t, a) => {
-      const f = r => matches(`${r.chain_name || r.name} ${r.chain_mm ?? r.size_mm} mm`, a.chain);
-      const [chains, pieces, jobs] = await Promise.all([
-        db(t, 'v_chain_stock?select=name,size_mm,available_meters,max_meters,stock_pct,purchased_meters,purchase_amount,avg_rate,sent_cutting,meters_in_cutting,labour_total,pieces_available,pieces_value,roll_value,total_value&order=name'),
-        db(t, 'v_chain_piece_stock?select=chain_name,chain_mm,size_inch,available,received,used,max_capacity,stock_pct,piece_cost,stock_value&order=chain_name,size_inch'),
-        db(t, 'v_cutting_jobs?select=job_no,send_date,chain_name,chain_mm,meters,worker_name,labour_amount,pieces_received,meters_received,meters_pending&order=send_date.desc'),
-      ]);
-      return { chains: chains.filter(f), pieces: pieces.filter(f).slice(0, MAX_ROWS), cutting_jobs: jobs.filter(f).slice(0, MAX_ROWS) };
+      const pieces = (await db(t, 'v_chain_piece_stock?select=chain_name,chain_mm,size_inch,available,received,used,max_capacity,stock_pct&order=chain_name,size_inch'))
+        .filter(r => matches(`${r.chain_name} ${r.chain_mm} mm`, a.chain));
+      const jobs = (await db(t, 'v_cutting_jobs?select=job_no,send_date,chain_name,chain_mm,meters,worker_name,labour_amount,pieces_received,meters_received,meters_pending&order=send_date.desc'))
+        .filter(r => matches(`${r.chain_name} ${r.chain_mm} mm`, a.chain));
+      return { pieces: pieces.slice(0, MAX_ROWS), cutting_jobs: jobs.slice(0, MAX_ROWS) };
     },
   },
   get_material_history: {
@@ -158,7 +156,7 @@ Rules:
 - Be short and clear. Use Indian number format and ₹ for money. Use small lists or tables when helpful.
 - Stock % colours: 0–25 RED, 25–50 ORANGE, 50–75 YELLOW, 75–100 GREEN.
 - Pending with member = issued − used − returned. Available stock = opening + purchase − issued + returned − other out.
-- Chain has its own Chain Master (stock in meters) linked to Chain Cutting and Chain Pieces Stock (pieces by inch size). Piece cost = inch × 0.0254 × (chain rate/m + labour/m).
+- Chain rolls are stocked in meters; cut chain pieces are counted by inch size (Chain Cutting / Chain Pieces Stock pages).
 - You are read-only. You cannot add, edit or delete entries. If asked, explain which page in the menu to use (Material Master, Material In-Stock, Material Out-Stock, Team Members, Material Issue, Material Return, Consumption Entry, Member Account, Design-wise Usage, Reports & Export, Material History).
 - If a name is ambiguous, list the options and ask.
 - Only talk about this business software and its data.`;
