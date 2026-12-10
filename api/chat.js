@@ -121,21 +121,6 @@ const TOOLS = {
       return { count: rows.length, total_pieces: rows.reduce((s, r) => s + r.pieces, 0), total_amount_rs: r2(rows.reduce((s, r) => s + r.amount_rs, 0)), purchases: rows.slice(0, MAX_ROWS) };
     },
   },
-  get_chain: {
-    description: 'Chain (stock in rolls): chains, roll lots, cutting jobs with wastage %, cut pieces by inch size with cost, supplier report (real meters per roll) and worker wastage report.',
-    parameters: { type: 'object', properties: { chain: { type: 'string', description: 'chain name; empty = all' } } },
-    run: async (t, a) => {
-      const f = r => matches(`${r.chain_name || r.name || ''} ${r.chain_mm ?? r.size_mm ?? ''} mm`, a.chain);
-      const [chains, lots, jobs, pieces, sup, wk] = await Promise.all([
-        db(t, 'v_chain_stock?select=name,size_mm,rolls_available,max_rolls,stock_pct,meters_available,avg_actual_m_per_roll,rolls_in_cutting,avg_wastage_pct,wastage_limit_pct,cost_per_good_m,pieces_available,pieces_value,total_value'),
-        db(t, 'v_chain_lots?select=lot_no,lot_date,chain_name,chain_mm,supplier,rolls,rolls_available,rate_per_roll,amount,bill_meters_per_roll,actual_m_per_roll,supplier_short_pct&order=lot_date.desc'),
-        db(t, 'v_cutting_jobs?select=job_no,send_date,chain_name,chain_mm,worker_name,rolls,labour_amount,expected_m,good_m,scrap_m,missing_m,wastage_pct,over_limit,cost_per_good_m&order=send_date.desc'),
-        db(t, 'v_chain_piece_stock?select=chain_name,chain_mm,size_inch,available,max_capacity,stock_pct,piece_cost,stock_value&order=chain_name,size_inch'),
-        db(t, 'v_chain_supplier_report?select=*'), db(t, 'v_chain_worker_report?select=*'),
-      ]);
-      return { chains: chains.filter(f), lots: lots.filter(f).slice(0, 100), cutting_jobs: jobs.filter(f).slice(0, 100), pieces: pieces.filter(f).slice(0, MAX_ROWS), supplier_report: sup.filter(f), worker_report: wk };
-    },
-  },
   get_material_history: {
     description: 'Full ledger of ONE material: purchase, issue, consumption, return, stock-out with running company balance.',
     parameters: { type: 'object', properties: { material: { type: 'string', description: 'material name and size, e.g. "plain paro 2mm"' } }, required: ['material'] },
@@ -160,7 +145,6 @@ Rules:
 - Be short and clear. Use Indian number format and ₹ for money. Use small lists or tables when helpful.
 - Stock % colours: 0–25 RED, 25–50 ORANGE, 50–75 YELLOW, 75–100 GREEN.
 - Pending with member = issued − used − returned. Available stock = opening + purchase − issued + returned − other out.
-- Chain is stocked in rolls (lots). Cutting labour is per roll. Wastage % = (expected meters − good piece meters) ÷ expected; 1 inch = 0.0254 m.
 - You are read-only. You cannot add, edit or delete entries. If asked, explain which page in the menu to use (Material Master, Material In-Stock, Material Out-Stock, Team Members, Material Issue, Material Return, Consumption Entry, Member Account, Design-wise Usage, Reports & Export, Material History).
 - If a name is ambiguous, list the options and ask.
 - Only talk about this business software and its data.`;
