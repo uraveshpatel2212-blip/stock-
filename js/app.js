@@ -274,6 +274,7 @@ const NAV = [
   ['return', '↩', 'Material Return'],
   ['accounts', '₹', 'Member Account'],
   ['Reports'],
+  ['usage', '📒', 'Material Used Ledger'],
   ['design-report', '◆', 'Design-wise Usage'],
   ['reports', '⬇', 'Reports & Export'],
 ];
@@ -340,7 +341,16 @@ PAGES.dashboard = async (el) => {
   acct.forEach(a => { const m = byMem[a.member_id] ||= { name: a.member_name, emp: a.emp_code, issued: 0, used: 0, returned: 0, pending: 0 }; m.issued += a.issued; m.used += a.used; m.returned += a.returned; m.pending += a.pending; });
   const mems = Object.values(byMem).sort((a, b) => b.used - a.used).slice(0, 8);
 
+  const mS = monthStart(), yS = today().slice(0, 4) + '-01-01';
+  const usedM = cons.filter(c => c.cons_date >= mS), usedY = cons.filter(c => c.cons_date >= yS);
   el.innerHTML = `
+  <a class="used-box" href="#/usage" title="Open material-wise ledger">
+    <div class="ub-head">📒 વપરાયેલું મટીરીયલ <span>(Material Used in Products)</span><b>Ledger જુઓ ›</b></div>
+    <div class="ub-grid">
+      <div><div class="k">આ મહિનો · ${new Date().toLocaleString('en-IN', { month: 'long' })}</div><div class="v">${money(sum(usedM, 'cost'))}</div><div class="s">${fmt(sum(usedM, 'qty'))} pcs</div></div>
+      <div><div class="k">આ વર્ષ · ${today().slice(0, 4)}</div><div class="v">${money(sum(usedY, 'cost'))}</div><div class="s">${fmt(sum(usedY, 'qty'))} pcs</div></div>
+    </div>
+  </a>
   <div class="stats">
     <div class="stat value"><div class="k">Stock Value in Company (₹)</div><div class="v">${money(stockValue)}</div><div class="s">available pieces × average purchase rate</div></div>
     <div class="stat"><div class="k">Available Company Stock</div><div class="v">${fmt(sum(active, 'available'))}</div><div class="s">pieces · ${active.length} material sizes</div></div>
@@ -943,6 +953,78 @@ function designAggregate(cons, returnsByItem) {
 const designCols = [{ k: 'design_no', l: 'Design Number' }, { k: 'design_name', l: 'Design Name' }, { k: 'material_name', l: 'Material Name' }, { k: 'size_mm', l: 'Material Size', f: 'size' },
   { k: 'issued', l: 'Total Issued Qty', f: 'num', total: 1 }, { k: 'used', l: 'Actual Used Qty', f: 'num', total: 1 }, { k: 'returned', l: 'Returned Qty', f: 'num', total: 1 },
   { k: 'cost', l: 'Total Material Cost', f: 'money', total: 1 }, { k: 'member_name', l: 'Team Member' }, { k: 'branch', l: 'Branch / Unit' }];
+
+/* =====================================================================
+   MATERIAL USED LEDGER  (used = issued − returned, recorded when a Return closes the issue)
+   ===================================================================== */
+PAGES.usage = async (el) => {
+  await loadMasters();
+  const yS = today().slice(0, 4) + '-01-01';
+  el.innerHTML = `
+  <div class="panel"><h3>📒 Material Used Ledger – વપરાયેલું મટીરીયલ</h3>
+    <p class="sub">ટીમને આપેલા મટીરીયલમાંથી જે પાછું ન આવ્યું તે પ્રોડક્ટમાં વપરાયું ગણાય છે (Return વખતે Issue પૂરો થાય ત્યારે). રૂપિયા = વપરાયેલા પીસ × સરેરાશ ખરીદ ભાવ.</p>
+    <div class="filters">
+      <label>Period<select id="uPer"><option value="m">આ મહિનો</option><option value="y">આ વર્ષ</option><option value="c">તારીખ પસંદ કરો</option></select></label>
+      <label>From Date<input type="date" id="uFrom" value="${monthStart()}"></label>
+      <label>To Date<input type="date" id="uTo" value="${today()}"></label>
+      <label>Material<select id="uMat" class="lm">${materialOptions('', { activeOnly: false, placeholder: 'All materials' })}</select></label>
+      <label>&nbsp;<button class="btn primary" id="uGo">Show</button></label>
+    </div></div>
+  <div class="summary-cards stats" id="uCards"></div>
+  <div class="panel"><div class="panel-head"><h3>Material-wise (નામ પ્રમાણે) વપરાશ</h3>${exportButtons('us')}</div><div id="uSum"></div></div>
+  <div class="panel"><div class="panel-head"><h3>Ledger – તારીખ પ્રમાણે વિગત</h3>${exportButtons('ul')}</div><div id="uLed"></div></div>`;
+  const per = $('#uPer'), from = $('#uFrom'), to = $('#uTo');
+  per.onchange = () => { if (per.value === 'm') from.value = monthStart(); if (per.value === 'y') from.value = yS; if (per.value !== 'c') { to.value = today(); run(); } };
+  [from, to].forEach(i => i.addEventListener('change', () => per.value = 'c'));
+  let summary = [], ledger = [], subtitle = '';
+  const run = () => busy($('#uGo'), async () => {
+    const f = from.value, t = to.value, mat = $('#uMat').value;
+    const cons = await fetchAll('v_consumptions', b => { if (f) b = b.gte('cons_date', f); if (t) b = b.lte('cons_date', t); if (mat) b = b.eq('material_id', mat); return b.order('cons_date').order('created_at'); });
+    const ids = [...new Set(cons.map(c => c.issue_item_id))], ret = {};
+    for (let i = 0; i < ids.length; i += 200) {
+      const rr = await q(sb.from('returns').select('issue_item_id,qty').in('issue_item_id', ids.slice(i, i + 200)));
+      rr.forEach(r => ret[r.issue_item_id] = (ret[r.issue_item_id] || 0) + n(r.qty));
+    }
+    const lineSeen = new Set();
+    const rows = cons.map(c => {
+      const first = !lineSeen.has(c.issue_item_id); lineSeen.add(c.issue_item_id);
+      const issued = first ? n(c.line_issued) : 0, returned = first ? (ret[c.issue_item_id] || 0) : 0;
+      return { ...c, issued, returned, pct: n(c.line_issued) ? Math.round(n(c.qty) / n(c.line_issued) * 100) : 0 };
+    });
+    // summary by material name + size
+    const sm = {};
+    rows.forEach(r => { const k = r.material_id; const x = sm[k] ||= { material_name: r.material_name, size_mm: r.size_mm, avg_rate: r.avg_rate, issued: 0, returned: 0, used: 0, cost: 0 }; x.issued += r.issued; x.returned += r.returned; x.used += n(r.qty); x.cost += n(r.cost); });
+    summary = Object.values(sm).map(x => ({ ...x, pct: x.issued ? Math.round(x.used / x.issued * 100) : 0 })).sort((a, b) => b.cost - a.cost);
+    // ledger grouped by material with running totals
+    ledger = [];
+    const byMat = {};
+    rows.forEach(r => (byMat[r.material_id] ||= []).push(r));
+    Object.values(byMat).sort((a, b) => (a[0].material_name + a[0].size_mm).localeCompare(b[0].material_name + b[0].size_mm)).forEach(list => {
+      ledger.push({ __group: `${esc(list[0].material_name)} – ${size(list[0].size_mm)}` });
+      let rq = 0, rc = 0;
+      list.forEach(r => { rq += n(r.qty); rc += n(r.cost); ledger.push({ ...r, run_qty: rq, run_cost: rc }); });
+    });
+    subtitle = `Period: ${dmy(f) || 'start'} to ${dmy(t) || 'today'}${mat ? ' · ' + matLabel(matById(mat)) : ''}`;
+    const tq = sum(rows, 'qty'), tc = sum(rows, 'cost');
+    $('#uCards').innerHTML = `
+      <div class="stat value"><div class="k">વપરાયેલું મટીરીયલ (₹)</div><div class="v">${money(tc)}</div><div class="s">${esc(subtitle)}</div></div>
+      <div class="stat"><div class="k">વપરાયેલા પીસ</div><div class="v">${fmt(tq)}</div><div class="s">${summary.length} material sizes</div></div>
+      <div class="stat"><div class="k">ટીમને આપ્યા / પાછા આવ્યા</div><div class="v">${fmt(sum(rows, 'issued'))} / ${fmt(sum(rows, 'returned'))}</div><div class="s">આ ગાળામાં પૂરા થયેલા Issue</div></div>`;
+    $('#uSum').innerHTML = table(sumCols, summary, { empty: 'આ ગાળામાં કોઈ મટીરીયલ વપરાયું નથી' });
+    $('#uLed').innerHTML = table(ledCols, ledger, { empty: 'આ ગાળામાં કોઈ મટીરીયલ વપરાયું નથી' });
+  });
+  const sumCols = [{ k: 'material_name', l: 'Material Name' }, { k: 'size_mm', l: 'Size', f: 'size' },
+    { k: 'issued', l: 'Issued (pcs)', f: 'num', total: 1 }, { k: 'returned', l: 'Returned (pcs)', f: 'num', total: 1 }, { k: 'used', l: 'Used (pcs)', f: 'num', total: 1 },
+    { k: 'pct', l: 'Used %', f: v => v + '%', numeric: 1 }, { k: 'avg_rate', l: 'Avg Rate', f: 'money' }, { k: 'cost', l: 'Used Value (₹)', f: 'money', total: 1 }];
+  const ledCols = [{ k: 'cons_date', l: 'Date', f: 'date' }, { k: 'issue_no', l: 'Issue No' }, { k: 'member_name', l: 'Team Member' }, { k: 'design_no', l: 'Design' },
+    { k: 'issued', l: 'Issued', f: 'num', total: 1 }, { k: 'returned', l: 'Returned', f: 'num', total: 1 }, { k: 'qty', l: 'Used (pcs)', f: 'num', total: 1 },
+    { k: 'pct', l: 'Used %', f: v => v + '%', numeric: 1 }, { k: 'avg_rate', l: 'Rate', f: 'money' }, { k: 'cost', l: 'Used ₹', f: 'money', total: 1 },
+    { k: 'run_qty', l: 'Running pcs', f: 'num' }, { k: 'run_cost', l: 'Running ₹', f: 'money' }];
+  bindExport(el, 'us', () => ({ title: 'Material Used Summary', cols: sumCols, rows: summary, subtitle }));
+  bindExport(el, 'ul', () => ({ title: 'Material Used Ledger', cols: ledCols, rows: ledger, subtitle }));
+  $('#uGo').onclick = run; $('#uMat').addEventListener('change', run);
+  await run();
+};
 
 PAGES['design-report'] = async (el) => {
   await loadMasters();
