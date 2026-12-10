@@ -272,7 +272,7 @@ const NAV = [
   ['team', '👤', 'Team Members'],
   ['issue', '➜', 'Material Issue'],
   ['return', '↩', 'Material Return'],
-  ['consumption', '✓', 'Consumption Entry'],
+  ['consumption', '✓', 'Consumption (વૈકલ્પિક)'],
   ['accounts', '₹', 'Member Account'],
   ['Reports'],
   ['design-report', '◆', 'Design-wise Usage'],
@@ -760,8 +760,9 @@ PAGES.issue = async (el) => {
   const cols = [{ k: 'issue_no', l: 'Issue No' }, { k: 'issue_date', l: 'Date', f: 'date' }, { k: 'member_name', l: 'Team Member' }, { k: 'emp_code', l: 'Emp ID' },
     { k: 'branch', l: 'Branch' }, { k: 'material_name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'issued', l: 'Issued', f: 'num', total: 1 },
     { k: 'used', l: 'Used', f: 'num', total: 1 }, { k: 'returned', l: 'Returned', f: 'num', total: 1 }, { k: 'pending', l: 'Pending', f: 'num', total: 1 },
+    { k: 'returned', l: 'Return %', f: (v, r) => r.issued ? (v / r.issued * 100).toFixed(1) + '%' : '—', x: (v, r) => r.issued ? +(v / r.issued * 100).toFixed(1) : '', numeric: 1 },
     { k: 'design_no', l: 'Design' }, { k: 'created_by', l: 'User' },
-    { k: 'issue_id', l: '', noExport: 1, f: (v, r) => `<div class="row-actions"><button class="btn small" data-slip="${esc(r.issue_no)}">Slip</button>${S.isAdmin ? `<button class="btn small danger" data-del="${v}">Delete</button>` : ''}</div>` }];
+    { k: 'issue_id', l: '', noExport: 1, f: (v, r) => `<div class="row-actions">${r.pending > 0 ? `<a class="btn small" href="#/return/${r.member_id}">↩ Return</a>` : '<span class="pill on">પૂરો</span>'}<button class="btn small" data-slip="${esc(r.issue_no)}">Slip</button>${S.isAdmin ? `<button class="btn small danger" data-del="${v}">Delete</button>` : ''}</div>` }];
   let rows = items;
   const draw = () => {
     const s = $('#iSearch').value.toLowerCase();
@@ -794,37 +795,71 @@ async function pendingLines(memberId) {
 /* =====================================================================
    MATERIAL RETURN ENTRY
    ===================================================================== */
-PAGES.return = async (el) => {
+PAGES.return = async (el, arg) => {
   await loadMasters();
   const recent = await fetchAll('v_returns', b => b.order('created_at', { ascending: false }));
   el.innerHTML = `
-  <div class="panel"><h3>Material Return Entry</h3><p class="sub">Only material actually received back is added to Available Stock. It can then be issued to any other team member.</p>
+  <div class="panel"><h3>Material Return Entry – પ્રોડક્ટ બન્યા પછી</h3>
+    <p class="sub">કારીગર પાસેથી <b>પાછું આવેલું material</b> નાખો – તે સ્ટોકમાં ઉમેરાશે. <b>"Issue પૂરો કરો"</b> ✓ રાખશો તો <b>બાકીનું આપમેળે "પ્રોડક્ટમાં વપરાયું"</b> ગણાશે અને Issue બંધ થઈ જશે (અલગ Consumption entry કરવાની જરૂર નથી).</p>
     <form id="rForm"><div class="form-grid">
       <label>Return Date *<input name="date" type="date" required value="${today()}"></label>
-      <label>Team Member Name *<select name="member_id" required>${memberOptions('', { activeOnly: false })}</select></label>
+      <label>Team Member Name *<select name="member_id" required>${memberOptions(arg || '', { activeOnly: false })}</select></label>
       <label>Remarks<input name="remarks"></label>
     </div>
-    <div id="rLines" class="muted">Select a team member to see the material pending with them.</div>
+    <div id="rLines" class="muted">કારીગર પસંદ કરો – તેની પાસે બાકી material દેખાશે.</div>
+    <div id="rSum" class="calc-box"></div>
     <div class="form-actions"><button class="btn primary">Save Return</button></div></form></div>
   <div class="panel"><div class="panel-head"><h3>Return Entries</h3>${exportButtons('ret')}</div><div id="rTable"></div></div>`;
   const f = $('#rForm');
-  f.elements.member_id.onchange = async () => {
-    const id = f.elements.member_id.value; if (!id) return;
-    const lines = await pendingLines(id);
-    $('#rLines').innerHTML = lines.length ? table([
-      { k: 'issue_no', l: 'Issue Number' }, { k: 'issue_date', l: 'Issue Date', f: 'date' }, { k: 'material_name', l: 'Material Name' }, { k: 'size_mm', l: 'Size', f: 'size' },
-      { k: 'issued', l: 'Issued', f: 'num' }, { k: 'used', l: 'Used', f: 'num' }, { k: 'returned', l: 'Returned', f: 'num' }, { k: 'pending', l: 'Pending', f: 'num' },
-      { k: 'issue_item_id', l: 'Return Quantity', f: (v, r) => `<input type="number" class="rq" data-item="${v}" min="0" max="${r.pending}" step="1" placeholder="0" style="width:110px">` }],
-      lines, { foot: false }) : '<div class="empty">No material is pending with this team member.</div>';
+  let lines = [];
+  const recalc = () => {
+    let tr = 0, tu = 0;
+    $$('tr[data-line]', f).forEach(tr_ => {
+      const l = lines.find(x => x.issue_item_id === Number(tr_.dataset.line));
+      const q = Math.trunc(n($('.rq', tr_).value)), close = $('.rc', tr_).checked;
+      const used = close ? Math.max(0, l.pending - q) : 0;
+      const retPct = l.issued ? ((l.returned + q) / l.issued * 100) : 0;
+      $('.ru', tr_).textContent = close ? fmt(used) : '—';
+      $('.rp', tr_).textContent = retPct.toFixed(1) + '%';
+      $('.rq', tr_).classList.toggle('bad-input', q > l.pending);
+      tr += q; tu += used;
+    });
+    $('#rSum').innerHTML = lines.length ? `<div>કુલ પાછું આવ્યું (સ્ટોકમાં) <b>${fmt(tr)}</b></div><div>કુલ પ્રોડક્ટમાં વપરાયું <b>${fmt(tu)}</b></div>` : '';
   };
+  const load = async () => {
+    const id = f.elements.member_id.value; if (!id) { $('#rLines').innerHTML = ''; return; }
+    lines = await pendingLines(id);
+    $('#rLines').innerHTML = lines.length ? `<div class="table-wrap"><table><thead><tr>
+      <th>Issue No</th><th>Date</th><th>Material</th><th>Size</th><th class="num">આપ્યું</th><th class="num">અગાઉ પાછું</th><th class="num">બાકી</th>
+      <th class="num">હવે પાછું આવ્યું</th><th>Issue પૂરો કરો</th><th class="num">પ્રોડક્ટમાં વપરાયું</th><th class="num">Return %</th><th>Design No</th></tr></thead><tbody>
+      ${lines.map(l => `<tr data-line="${l.issue_item_id}">
+        <td>${esc(l.issue_no)}</td><td>${dmy(l.issue_date)}</td><td>${esc(l.material_name)}</td><td>${size(l.size_mm)}</td>
+        <td class="num">${fmt(l.issued)}</td><td class="num">${fmt(l.returned)}</td><td class="num"><b>${fmt(l.pending)}</b></td>
+        <td class="num"><input type="number" class="rq" min="0" max="${l.pending}" step="1" placeholder="0" style="width:100px"></td>
+        <td><label class="inline"><input type="checkbox" class="rc" checked> હા</label></td>
+        <td class="num ru">${fmt(l.pending)}</td><td class="num rp"></td>
+        <td><input class="rd" list="designList" value="${esc(l.design_no || '')}" placeholder="(optional)" style="width:110px"></td></tr>`).join('')}
+      </tbody></table></div>${designDatalist()}` : '<div class="empty">આ કારીગર પાસે કોઈ material બાકી નથી.</div>';
+    $$('.rq, .rc', f).forEach(i => i.addEventListener('input', recalc));
+    $$('.rc', f).forEach(i => i.addEventListener('change', recalc));
+    $$('.rq', f).forEach(i => i.addEventListener('focus', () => i.select()));
+    recalc();
+  };
+  f.elements.member_id.onchange = load;
+  if (arg) load();
   f.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(f);
-    const ent = $$('.rq', f).map(i => ({ item: Number(i.dataset.item), qty: Math.trunc(n(i.value)), max: n(i.max) })).filter(x => x.qty > 0);
-    if (!ent.length) throw new Error('Enter return quantity in at least one line');
-    const bad = ent.find(x => x.qty > x.max); if (bad) throw new Error(`Return quantity ${bad.qty} is more than pending ${bad.max}`);
+    const ent = $$('tr[data-line]', f).map(tr => {
+      const l = lines.find(x => x.issue_item_id === Number(tr.dataset.line));
+      return { l, qty: Math.trunc(n($('.rq', tr).value)), close: $('.rc', tr).checked, design: $('.rd', tr).value.trim() };
+    }).filter(x => x.qty > 0 || x.close);
+    if (!ent.length) throw new Error('ઓછામાં ઓછી એક લાઇનમાં પાછું આવેલું નાખો અથવા "Issue પૂરો કરો" ✓ કરો');
+    const bad = ent.find(x => x.qty > x.l.pending); if (bad) throw new Error(`${bad.l.issue_no}: પાછું ${bad.qty} છે, પણ બાકી ફક્ત ${bad.l.pending} છે`);
+    const closing = ent.filter(x => x.close);
+    if (closing.length && !confirm(`${closing.length} Issue લાઇન પૂરી થશે. બાકીનું "પ્રોડક્ટમાં વપરાયું" ગણાશે. આગળ વધવું છે?`)) return;
     const nos = [];
-    for (const x of ent) nos.push(await rpc('add_return', { p_date: d.date, p_issue_item_id: x.item, p_qty: x.qty, p_remarks: d.remarks || null }));
-    toast(`Return saved: ${nos.join(', ')}`, 'ok'); route();
+    for (const x of ent) nos.push(await rpc('settle_issue_line', { p_date: d.date, p_issue_item_id: x.l.issue_item_id, p_return_qty: x.qty, p_close: x.close, p_design_no: x.design || null, p_remarks: d.remarks || null }));
+    toast(`Saved: ${nos.filter(v => v !== 'CLOSED').join(', ') || 'Issue પૂરો'}`, 'ok'); route();
   }); };
   const cols = [{ k: 'txn_no', l: 'Txn ID' }, { k: 'return_date', l: 'Return Date', f: 'date' }, { k: 'member_name', l: 'Team Member' }, { k: 'emp_code', l: 'Emp ID' },
     { k: 'issue_no', l: 'Issue Number' }, { k: 'material_name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'qty', l: 'Return Qty', f: 'num', total: 1 },
@@ -842,7 +877,7 @@ PAGES.consumption = async (el) => {
   await loadMasters();
   const recent = await fetchAll('v_consumptions', b => b.order('created_at', { ascending: false }));
   el.innerHTML = `
-  <div class="panel"><h3>Material Consumption Entry</h3><p class="sub">Enter where and how much the team member actually used. If one material went into several designs, add one row per design.</p>
+  <div class="panel"><h3>Material Consumption Entry (વૈકલ્પિક)</h3><p class="sub"><b>સામાન્ય રીતે જરૂર નથી</b> – Material Return માં "Issue પૂરો કરો" કરશો એટલે વપરાશ આપમેળે ગણાય છે. એક material ઘણી ડિઝાઇનમાં વહેંચીને લખવું હોય ત્યારે જ અહીં entry કરો.</p>
     <form id="cForm"><div class="form-grid">
       <label>Consumption Date *<input name="date" type="date" required value="${today()}"></label>
       <label>Team Member Name *<select name="member_id" required>${memberOptions('', { activeOnly: false })}</select></label>

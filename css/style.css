@@ -242,3 +242,9 @@ label.inline input { width: auto; }
 .btn.wa:hover { background: #1ebe5a; }
 .min-alert { background: #fff1f1; border: 1px solid #f0b9b9; color: #8f2f2f; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px; }
 .min-alert a { color: var(--red); font-weight: 600; }
+
+.calc-box { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; background: #faf8f3; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; margin: 8px 0; }
+.calc-box:empty { display: none; }
+label.inline { flex-direction: row; align-items: center; gap: 6px; margin: 0; font-weight: 500; }
+label.inline input { width: auto; }
+.bad-input { border-color: var(--red) !important; background: #fff4f4; }
