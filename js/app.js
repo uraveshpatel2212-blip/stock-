@@ -268,6 +268,11 @@ const NAV = [
   ['stock-in', '↓', 'Material In-Stock'],
   ['stock-out', '↑', 'Material Out-Stock'],
   ['history', '☰', 'Material History'],
+  ['Chain (ચેન)'],
+  ['chains', '⛓', 'Chain Master'],
+  ['cutting', '✂', 'Chain Cutting'],
+  ['chain-stock', '🧩', 'Chain Pieces Stock'],
+  ['chain-report', '📊', 'Chain ઘટ રિપોર્ટ'],
   ['Team (Stage 2)'],
   ['team', '👤', 'Team Members'],
   ['issue', '➜', 'Material Issue'],
@@ -308,7 +313,7 @@ function liveRefresh(fn) {
   let t;
   if (S.channel) { sb.removeChannel(S.channel); S.channel = null; }
   S.channel = sb.channel('stock-live-' + Date.now());
-  ['purchases', 'stock_outs', 'issue_items', 'returns', 'consumptions', 'materials'].forEach(tb =>
+  ['purchases', 'stock_outs', 'issue_items', 'returns', 'consumptions', 'materials', 'chains', 'chain_lots', 'cutting_jobs', 'cutting_returns', 'chain_piece_outs'].forEach(tb =>
     S.channel.on('postgres_changes', { event: '*', schema: 'public', table: tb }, () => { clearTimeout(t); t = setTimeout(fn, 600); }));
   S.channel.subscribe();
 }
@@ -322,6 +327,7 @@ PAGES.dashboard = async (el) => {
     fetchAll('v_consumptions'),
     fetchAll('v_member_account'),
   ]);
+  const [chainsAll, pieceStock] = await Promise.all([fetchAll('v_chain_stock', b => b.eq('active', true)), fetchAll('v_chain_piece_stock', b => b.eq('active', true))]);
   const active = stock.filter(s => s.active);
   const low = active.filter(s => s.stock_pct !== null && s.stock_pct < 25);
   const issued = sum(stock, 'issued'), consumed = sum(stock, 'consumed'), returned = sum(stock, 'returned'), pending = sum(stock, 'with_team');
@@ -344,6 +350,7 @@ PAGES.dashboard = async (el) => {
   el.innerHTML = `
   <div class="stats">
     <div class="stat value"><div class="k">Stock Value in Company (₹)</div><div class="v">${money(stockValue)}</div><div class="s">available pieces × average purchase rate</div></div>
+    ${chainsAll.length ? `<div class="stat value"><div class="k">⛓ Chain Value (₹)</div><div class="v">${money(sum(chainsAll, 'total_value'))}</div><div class="s">${fmt(sum(chainsAll, 'rolls_available'))} રોલ + ${fmt(sum(chainsAll, 'pieces_available'))} ટુકડા</div></div>` : ''}
     <div class="stat"><div class="k">Available Company Stock</div><div class="v">${fmt(sum(active, 'available'))}</div><div class="s">pieces · ${active.length} material sizes</div></div>
     <div class="stat"><div class="k">Total Material Issued to Team</div><div class="v">${fmt(issued)}</div><div class="s">pieces</div></div>
     <div class="stat"><div class="k">Total Material Consumed</div><div class="v">${fmt(consumed)}</div><div class="s">used in production · ${money(sum(cons, 'cost'))}</div></div>
@@ -365,6 +372,8 @@ PAGES.dashboard = async (el) => {
     }).join('')}</div></div>` : ''; }).join('') : '<div class="empty">No materials yet. Start from <a href="#/materials">Material Master</a>.</div>'}
   </div>
 
+  ${pieceStock.length ? `<div class="panel"><div class="panel-head"><h3>🧩 Chain Pieces Indicator</h3><a href="#/chain-stock" class="btn small">Chain Pieces Stock</a></div>${IND_LEGEND}${indicatorGroups(pieceStock, pieceCard)}</div>` : ''}
+
   <div class="grid g2">
     <div class="panel"><div class="panel-head"><h3>Low Stock Alert</h3><div class="toolbar"><a href="#/order" class="btn small primary">📲 WhatsApp Order</a><a href="#/stock-in" class="btn small">+ Purchase</a></div></div>
       ${table([{ k: 'name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'available', l: 'Available', f: 'num' }, { k: 'max_capacity', l: 'Max', f: 'num' }, { k: 'stock_pct', l: '%', f: v => `<span class="pill dot c-red">${v}%</span>` }], low, { empty: 'All materials are above 25% 👍', foot: false })}
@@ -376,7 +385,8 @@ PAGES.dashboard = async (el) => {
   <div class="panel"><div class="panel-head"><h3>Team Member-wise Material Usage</h3><a href="#/accounts" class="btn small">All accounts</a></div>
     ${table([{ k: 'name', l: 'Team Member' }, { k: 'emp', l: 'Emp ID' }, { k: 'issued', l: 'Issued', f: 'num', total: 1 }, { k: 'used', l: 'Used', f: 'num', total: 1 }, { k: 'returned', l: 'Returned', f: 'num', total: 1 }, { k: 'pending', l: 'Pending', f: 'num', total: 1 }], mems, { empty: 'No material issued to team yet' })}
   </div>`;
-  $$('.ind', el).forEach(d => d.onclick = () => location.hash = '#/history/' + d.dataset.mat);
+  $$('.ind[data-mat]', el).forEach(d => d.onclick = () => location.hash = '#/history/' + d.dataset.mat);
+  $$('.ind[data-go]', el).forEach(d => d.onclick = () => location.hash = d.dataset.go);
   liveRefresh(() => PAGES.dashboard(el));
 };
 
@@ -581,6 +591,376 @@ PAGES.order = async (el) => {
   bindExport(el, 'poh', () => ({ title: 'WhatsApp Order History', cols: histCols, rows: orders }));
   $('#oAll').onchange = drawTable;
   drawTable(); drawHist();
+};
+
+/* =====================================================================
+   CHAIN (roll based) – Chain Master + Roll In-Stock → Cutting → Pieces Stock → Wastage report
+   ===================================================================== */
+const inch = v => `${n(v)}"`;
+const mtr = v => `${n(v).toLocaleString('en-IN', { maximumFractionDigits: 2 })} m`;
+const chainName = (name, mm) => `${name}${n(mm) ? ' ' + size(mm) : ''}`;
+const IND_ORDER = ['red', 'orange', 'yellow', 'green', 'grey'];
+const IND_LABEL = { red: '🔴 RED – 0–25% (Low stock)', orange: '🟠 ORANGE – 25–50%', yellow: '🟡 YELLOW – 50–75%', green: '🟢 GREEN – 75–100%', grey: '⚪ Max capacity not set' };
+const IND_LEGEND = '<div class="legend"><span><i style="background:var(--red)"></i>0–25% RED</span><span><i style="background:var(--orange)"></i>25–50%</span><span><i style="background:var(--yellow)"></i>50–75%</span><span><i style="background:var(--green)"></i>75–100%</span><span><i style="background:var(--grey)"></i>Max નથી</span></div>';
+function indicatorGroups(rows, card) {
+  const sorted = [...rows].sort((a, b) => IND_ORDER.indexOf(colorOf(a.stock_pct)) - IND_ORDER.indexOf(colorOf(b.stock_pct)) || n(a.stock_pct) - n(b.stock_pct));
+  return IND_ORDER.map(col => { const g = sorted.filter(r => colorOf(r.stock_pct) === col);
+    return g.length ? `<div class="ind-group"><div class="ind-head c-${col}">${IND_LABEL[col]} <span class="muted">(${g.length})</span></div><div class="ind-grid">${g.map(card).join('')}</div></div>` : ''; }).join('');
+}
+const pieceCard = r => { const c = colorOf(r.stock_pct); return `<div class="ind c-${c}" data-go="#/chain-stock">
+  <div class="t">🧩 ${esc(chainName(r.chain_name, r.chain_mm))} – <b>${inch(r.size_inch)}</b></div>
+  <div class="bar"><span style="width:${Math.min(100, Math.max(0, n(r.stock_pct)))}%"></span></div>
+  <div class="m"><span>${fmt(r.available)} / ${r.max_capacity ? fmt(r.max_capacity) : '—'} pcs</span><b>${r.stock_pct === null ? '—' : r.stock_pct + '%'}</b></div>
+  <div class="m"><span>₹${n(r.piece_cost).toFixed(3)}/pc</span><span>${colorName[c]}</span></div></div>`; };
+const rollCard = r => { const c = colorOf(r.stock_pct); return `<div class="ind c-${c}">
+  <div class="t">⛓ ${esc(chainName(r.name, r.size_mm))}</div>
+  <div class="bar"><span style="width:${Math.min(100, Math.max(0, n(r.stock_pct)))}%"></span></div>
+  <div class="m"><span>${fmt(r.rolls_available)} / ${r.max_rolls ? fmt(r.max_rolls) : '—'} રોલ</span><b>${r.stock_pct === null ? '—' : r.stock_pct + '%'}</b></div>
+  <div class="m"><span>≈ ${mtr(r.meters_available)}</span><span>${colorName[c]}</span></div></div>`; };
+
+async function chainFlow(active) {
+  const cs = await fetchAll('v_chain_stock', b => b.eq('active', true));
+  const step = (key, href, icon, title, l1, l2) => `<a href="${href}" class="cf-step ${active === key ? 'on' : ''}"><span class="cf-i">${icon}</span><span><b>${title}</b><small>${l1}</small><small>${l2}</small></span></a>`;
+  return `<div class="chain-flow">
+    ${step('chains', '#/chains', '⛓', '1. Chain Master', `રોલ: <b>${fmt(sum(cs, 'rolls_available'))}</b> (≈ ${mtr(sum(cs, 'meters_available'))})`, `કિંમત: ${money(sum(cs, 'roll_value'))}`)}
+    <span class="cf-arrow">➜</span>
+    ${step('cutting', '#/cutting', '✂', '2. Chain Cutting', `કટિંગમાં: <b>${fmt(sum(cs, 'rolls_in_cutting'))} રોલ</b>`, `મજૂરી: ${money(sum(cs, 'labour_total'))}`)}
+    <span class="cf-arrow">➜</span>
+    ${step('chain-stock', '#/chain-stock', '🧩', '3. Chain Pieces', `ટુકડા: <b>${fmt(sum(cs, 'pieces_available'))}</b>`, `કિંમત: ${money(sum(cs, 'pieces_value'))}`)}
+    <span class="cf-arrow">➜</span>
+    ${step('chain-report', '#/chain-report', '📊', '4. ઘટ રિપોર્ટ', `સરેરાશ ઘટ: <b>${(() => { const r = cs.filter(c => c.avg_wastage_pct !== null); return r.length ? (sum(r, 'avg_wastage_pct') / r.length).toFixed(2) + '%' : '—'; })()}</b>`, 'વેપારી / કારીગર')}
+    <div class="cf-total"><small>ચેનની કુલ કિંમત</small><b>${money(sum(cs, 'total_value'))}</b></div>
+  </div>`;
+}
+
+/* ---------- 1. CHAIN MASTER + ROLL IN-STOCK ---------- */
+PAGES.chains = async (el) => {
+  await loadMasters();
+  const [cs, lots, flow] = await Promise.all([
+    fetchAll('v_chain_stock', b => b.order('name').order('size_mm')),
+    fetchAll('v_chain_lots', b => b.order('created_at', { ascending: false })),
+    chainFlow('chains'),
+  ]);
+  const active = cs.filter(c => c.active);
+  el.innerHTML = `${flow}
+  <div class="grid g2">
+    <div class="panel"><h3 id="chTitle">ચેન ઉમેરો (Add Chain)</h3><p class="sub">સ્ટોક <b>રોલ</b> માં રહેશે. ઘટ મર્યાદા (%) થી વધુ ઘટ થાય તો job લાલ દેખાશે.</p>
+      <form id="chForm"><input type="hidden" name="id"><div class="form-grid">
+        <label>ચેનનું નામ *<input name="name" required placeholder="બોલ ચેન" list="chNames"></label>
+        <label>Size (MM)<input name="size_mm" type="number" min="0" step="0.01" value="0"></label>
+        <label>બિલ મુજબ મીટર / રોલ *<input name="bill_meters_per_roll" type="number" min="1" step="0.01" value="100" required></label>
+        <label>ભાવ / રોલ (₹)<input name="rate_per_roll" type="number" min="0" step="0.01" value="0"></label>
+        <label>Max Capacity (રોલ)<input name="max_rolls" type="number" min="0" step="1" value="0"></label>
+        <label>ઘટ મર્યાદા (%)<input name="wastage_limit_pct" type="number" min="0" step="0.1" value="3"></label>
+        <label>Main Vendor<select name="supplier_id">${supplierOptions()}</select></label>
+        <label>Status<select name="active"><option value="true">Active</option><option value="false">Inactive</option></select></label>
+      </div><datalist id="chNames">${[...new Set(cs.map(c => c.name))].map(x => `<option value="${esc(x)}">`).join('')}</datalist>
+      <div class="form-actions"><button class="btn primary">Save Chain</button><button class="btn" type="reset" id="chReset">Clear</button></div></form></div>
+
+    <div class="panel"><h3>⬇ રોલ In-Stock (માલ આવ્યો)</h3><p class="sub">રોલની સંખ્યા નાખો. <b>નમૂનો (વૈકલ્પિક):</b> ગમે તે 5 રોલ માપીને કુલ મીટર (અને વજન) નાખશો તો વેપારીની ઘટ અલગ દેખાશે.</p>
+      <form id="lotForm"><div class="form-grid">
+        <label>તારીખ *<input name="date" type="date" required value="${today()}"></label>
+        <label>ચેન *<select name="chain_id" required><option value="">ચેન પસંદ કરો</option>${active.map(c => `<option value="${c.id}">${esc(chainName(c.name, c.size_mm))} – ${fmt(c.rolls_available)} રોલ</option>`).join('')}</select></label>
+        <label>વેપારી (Vendor)<select name="supplier_id">${supplierOptions('', '— વેપારી પસંદ કરો —')}</select></label>
+        <label>બીજો વેપારી (નામ)<input name="party" placeholder="યાદીમાં ન હોય તો"></label>
+        <label>Bill No.<input name="bill"></label>
+        <label>રોલ (સંખ્યા) *<input name="rolls" type="number" min="1" step="1" required placeholder="700"></label>
+        <label>બિલ મુજબ મીટર / રોલ<input name="bill_m" type="number" min="1" step="0.01" value="100"></label>
+        <label>ભાવ / રોલ (₹)<input name="rate" type="number" min="0" step="0.01" value="0"></label>
+        <label>કુલ રકમ (₹)<input id="lotAmt" readonly></label>
+      </div>
+      <fieldset class="sample"><legend>નમૂનો ચેક (વૈકલ્પિક)</legend><div class="form-grid">
+        <label>કેટલા રોલ માપ્યા<input name="s_rolls" type="number" min="1" step="1" placeholder="5"></label>
+        <label>તે રોલના કુલ મીટર<input name="s_m" type="number" min="0.01" step="0.01" placeholder="475"></label>
+        <label>તે રોલનું કુલ વજન (ગ્રામ)<input name="s_g" type="number" min="0.01" step="0.01" placeholder="1021"></label>
+        <label>પરિણામ<input id="lotSample" readonly></label>
+      </div></fieldset>
+      <label>Remarks<input name="remarks"></label>
+      <div class="form-actions"><button class="btn primary">Save Roll In-Stock</button></div></form></div>
+  </div>
+  ${active.length ? `<div class="panel"><div class="panel-head"><h3>⛓ Chain Roll Indicator</h3>${IND_LEGEND}</div>${indicatorGroups(active, rollCard)}</div>` : ''}
+  <div class="panel"><div class="panel-head"><h3>Chain Master (${cs.length})</h3>${exportButtons('chm')}</div><p class="sub">રોલ → કટિંગ → ટુકડા → કિંમત, બધું એક લાઇનમાં.</p><div id="chTable"></div></div>
+  <div class="panel"><div class="panel-head"><h3>રોલ In-Stock (Lots)</h3>${exportButtons('lot')}</div><div id="lotTable"></div></div>`;
+
+  const cols = [{ k: 'name', l: 'Chain' }, { k: 'size_mm', l: 'MM', f: v => n(v) ? size(v) : '—', x: v => n(v) },
+    { k: 'rolls_bought', l: 'આવેલા રોલ', f: 'num', total: 1 }, { k: 'rolls_sent', l: 'કટિંગમાં ગયા', f: 'num', total: 1 },
+    { k: 'rolls_available', l: 'સ્ટોક રોલ', f: v => `<b>${fmt(v)}</b>`, x: v => v, numeric: 1, total: 1 },
+    { k: 'stock_pct', l: 'Indicator', f: v => `<span class="pill dot c-${colorOf(v)}">${v === null ? '—' : v + '%'}</span>`, x: v => v === null ? '' : v + '%' },
+    { k: 'avg_actual_m_per_roll', l: 'સાચા m/રોલ', f: v => v === null ? '—' : mtr(v), x: v => v ?? '', numeric: 1 },
+    { k: 'avg_wastage_pct', l: 'સરેરાશ ઘટ', f: (v, r) => v === null ? '—' : `<b style="color:${n(v) > n(r.wastage_limit_pct) ? 'var(--red)' : 'var(--green)'}">${v}%</b>`, x: v => v ?? '', numeric: 1 },
+    { k: 'pieces_available', l: 'ટુકડા', f: 'num', total: 1 }, { k: 'cost_per_good_m', l: '₹/સારો m', f: v => '₹' + n(v).toFixed(2), x: v => n(v), numeric: 1 },
+    { k: 'total_value', l: 'કુલ કિંમત', f: 'money', total: 1 },
+    { k: 'id', l: '', noExport: 1, f: v => `<div class="row-actions"><button class="btn small" data-edit="${v}">Edit</button>${S.isAdmin ? `<button class="btn small danger" data-delch="${v}">Delete</button>` : ''}</div>` }];
+  $('#chTable').innerHTML = table(cols, cs, { empty: 'હજુ કોઈ ચેન નથી – ઉપર "ચેન ઉમેરો" થી શરૂ કરો' });
+  const lcols = [{ k: 'lot_no', l: 'Lot No' }, { k: 'lot_date', l: 'Date', f: 'date' }, { k: 'chain_name', l: 'Chain' }, { k: 'supplier', l: 'વેપારી' }, { k: 'bill_no', l: 'Bill' },
+    { k: 'rolls', l: 'રોલ', f: 'num', total: 1 }, { k: 'rolls_available', l: 'બાકી રોલ', f: 'num', total: 1 }, { k: 'rate_per_roll', l: '₹/રોલ', f: 'money' }, { k: 'amount', l: 'રકમ', f: 'money', total: 1 },
+    { k: 'bill_meters_per_roll', l: 'બિલ m/રોલ', f: v => mtr(v), x: v => n(v), numeric: 1 },
+    { k: 'actual_m_per_roll', l: 'નમૂનો m/રોલ', f: v => v === null ? '—' : mtr(v), x: v => v ?? '', numeric: 1 },
+    { k: 'supplier_short_pct', l: 'વેપારીની ઘટ', f: v => v === null ? '—' : `<b style="color:${n(v) > 0 ? 'var(--orange)' : 'var(--green)'}">${v}%</b>`, x: v => v ?? '', numeric: 1 },
+    { k: 'grams_per_meter', l: 'ગ્રામ/m', f: v => v === null ? '—' : n(v).toFixed(3), x: v => v ?? '', numeric: 1 }, { k: 'created_by', l: 'User' },
+    ...(S.isAdmin ? [{ k: 'id', l: '', noExport: 1, f: v => `<button class="btn small danger" data-dellot="${v}">Delete</button>` }] : [])];
+  $('#lotTable').innerHTML = table(lcols, lots, { empty: 'હજુ કોઈ રોલ આવ્યા નથી' });
+  bindExport(el, 'chm', () => ({ title: 'Chain Master', cols, rows: cs }));
+  bindExport(el, 'lot', () => ({ title: 'Chain Roll In-Stock', cols: lcols, rows: lots }));
+
+  const f = $('#chForm');
+  $$('[data-edit]', el).forEach(b => b.onclick = () => {
+    const c = cs.find(x => x.id === Number(b.dataset.edit));
+    ['id', 'name', 'size_mm', 'bill_meters_per_roll', 'rate_per_roll', 'max_rolls', 'wastage_limit_pct', 'supplier_id'].forEach(k => f.elements[k].value = c[k] ?? '');
+    f.elements.active.value = String(c.active);
+    $('#chTitle').textContent = 'Edit Chain: ' + chainName(c.name, c.size_mm); window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+  $('#chReset').onclick = () => { f.elements.id.value = ''; $('#chTitle').textContent = 'ચેન ઉમેરો (Add Chain)'; };
+  f.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(f);
+    const rec = { name: d.name, size_mm: n(d.size_mm), bill_meters_per_roll: n(d.bill_meters_per_roll) || 100, rate_per_roll: n(d.rate_per_roll), max_rolls: Math.trunc(n(d.max_rolls)),
+      wastage_limit_pct: n(d.wastage_limit_pct), supplier_id: d.supplier_id ? Number(d.supplier_id) : null, active: d.active === 'true' };
+    if (d.id) await q(sb.from('chains').update(rec).eq('id', d.id)); else await q(sb.from('chains').insert(rec));
+    toast('Chain saved', 'ok'); route();
+  }); };
+  $$('[data-delch]', el).forEach(b => b.onclick = () => busy(b, async () => {
+    if (!confirm('આ ચેન ડિલીટ કરવી છે? (ફક્ત ત્યારે જ થશે જ્યારે તેની કોઈ entry ન હોય)')) return;
+    await q(sb.from('chains').delete().eq('id', b.dataset.delch)); toast('Chain deleted', 'ok'); route();
+  }));
+
+  const lf = $('#lotForm');
+  const calc = () => {
+    $('#lotAmt').value = money(n(lf.elements.rolls.value) * n(lf.elements.rate.value));
+    const sr = n(lf.elements.s_rolls.value), sm = n(lf.elements.s_m.value), sg = n(lf.elements.s_g.value), bm = n(lf.elements.bill_m.value);
+    $('#lotSample').value = sr && sm ? `${(sm / sr).toFixed(2)} m/રોલ · ઘટ ${((bm - sm / sr) / bm * 100).toFixed(2)}%${sg ? ` · ${(sg / sm).toFixed(3)} ગ્રામ/m` : ''}` : '';
+  };
+  $$('input', lf).forEach(i => i.addEventListener('input', calc));
+  lf.elements.chain_id.onchange = () => {
+    const c = cs.find(x => x.id === Number(lf.elements.chain_id.value));
+    if (c) { lf.elements.rate.value = n(c.rate_per_roll); lf.elements.bill_m.value = n(c.bill_meters_per_roll); if (c.supplier_id) lf.elements.supplier_id.value = c.supplier_id; }
+    calc();
+  };
+  lf.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(lf);
+    if (!d.supplier_id && !d.party) throw new Error('વેપારી પસંદ કરો અથવા નામ લખો');
+    const no = await rpc('add_chain_lot', { p_date: d.date, p_chain_id: Number(d.chain_id), p_supplier_id: d.supplier_id ? Number(d.supplier_id) : null, p_party: d.party || null,
+      p_bill_no: d.bill || null, p_rolls: Math.trunc(n(d.rolls)), p_bill_m: n(d.bill_m), p_rate: n(d.rate),
+      p_sample_rolls: d.s_rolls ? Math.trunc(n(d.s_rolls)) : null, p_sample_meters: d.s_m ? n(d.s_m) : null, p_sample_grams: d.s_g ? n(d.s_g) : null, p_remarks: d.remarks || null });
+    toast(`Roll In-Stock saved: ${no}`, 'ok'); route();
+  }); };
+  $$('[data-dellot]', el).forEach(b => b.onclick = () => busy(b, async () => {
+    if (!confirm('આ lot ડિલીટ કરવો છે?')) return; await rpc('delete_txn', { p_type: 'chain_lot', p_id: Number(b.dataset.dellot) }); toast('Deleted', 'ok'); route();
+  }));
+};
+
+/* ---------- 2. CHAIN CUTTING ---------- */
+PAGES.cutting = async (el) => {
+  await loadMasters();
+  const [lots, jobs, lines, sizes, flow] = await Promise.all([
+    fetchAll('v_chain_lots', b => b.gt('rolls_available', 0).order('lot_date')),
+    fetchAll('v_cutting_jobs', b => b.order('created_at', { ascending: false })),
+    fetchAll('v_cutting_return_lines', b => b.order('created_at', { ascending: false })),
+    fetchAll('chain_piece_sizes', b => b.order('size_inch')),
+    chainFlow('cutting'),
+  ]);
+  const workers = [...new Set(jobs.map(j => j.worker_name))];
+  const lastRate = w => jobs.find(j => j.worker_name === w)?.labour_per_roll;
+  el.innerHTML = `${flow}
+  ${lots.length || jobs.length ? '' : `<div class="min-alert">પહેલાં <a href="#/chains">Chain Master</a> માં ચેન ઉમેરો અને રોલ In-Stock નાખો.</div>`}
+  <div class="grid g2">
+    <div class="panel"><h3>✂ રોલ કટિંગમાં મોકલો</h3><p class="sub">જે lot માંથી રોલ મોકલો તે પસંદ કરો. મજૂરી = રોલ × દર રોલની મજૂરી.</p>
+      <form id="cutForm"><div class="form-grid">
+        <label>તારીખ *<input name="date" type="date" required value="${today()}"></label>
+        <label>Lot (ચેન – વેપારી) *<select name="lot_id" required><option value="">Lot પસંદ કરો</option>${lots.map(l => `<option value="${l.id}">${esc(l.lot_no)} | ${esc(chainName(l.chain_name, l.chain_mm))} | ${esc(l.supplier || '')} | બાકી ${fmt(l.rolls_available)} રોલ</option>`).join('')}</select></label>
+        <label>રોલ (સંખ્યા) *<input name="rolls" type="number" min="1" step="1" required></label>
+        <label>કટિંગ કારીગર *<input name="worker" required list="workers"></label>
+        <label>મજૂરી / રોલ (₹)<input name="labour" type="number" min="0" step="0.01" value="0"></label>
+        <label>કુલ મજૂરી<input id="cutLab" readonly></label>
+        <label>Remarks<input name="remarks"></label>
+      </div><datalist id="workers">${workers.map(w => `<option value="${esc(w)}">`).join('')}</datalist>
+      <p id="cutInfo" class="muted small"></p>
+      <div class="form-actions"><button class="btn primary">Send for Cutting</button></div></form></div>
+
+    <div class="panel"><h3>🧩 કટિંગથી પાછું આવ્યું</h3><p class="sub">ઇંચ પ્રમાણે ટુકડા અને <b>તૂટેલી ચેન (ભંગાર)</b> નાખો. ઘટ આપમેળે ગણાશે.</p>
+      <form id="crForm"><div class="form-grid">
+        <label>તારીખ *<input name="date" type="date" required value="${today()}"></label>
+        <label>Cutting Job *<select name="job_id" required><option value="">Job પસંદ કરો</option>${jobs.map(j => `<option value="${j.id}">${esc(j.job_no)} | ${esc(chainName(j.chain_name, j.chain_mm))} | ${fmt(j.rolls)} રોલ | ${esc(j.worker_name)}${j.returns ? ' ✓' : ''}</option>`).join('')}</select></label>
+        <label>ભંગાર (મીટર)<input name="scrap_m" type="number" min="0" step="0.01" placeholder="0"></label>
+        <label>ભંગાર (ગ્રામ)<input name="scrap_g" type="number" min="0" step="0.01" placeholder="0"></label>
+        <label>Remarks<input name="remarks"></label>
+      </div>
+      <div id="crInfo" class="calc-box"></div>
+      <div class="lines" id="crLines"></div><datalist id="inchList"></datalist>
+      <div class="form-actions"><button type="button" class="btn" id="crAdd">+ બીજી સાઇઝ</button><button class="btn primary">Save</button></div></form></div>
+  </div>
+  <div class="panel"><div class="panel-head"><h3>Cutting Jobs – ઘટનો હિસાબ</h3>${exportButtons('cj')}</div>
+    <p class="sub">આવવા જોઈએ = રોલ × m/રોલ (નમૂનો હોય તો નમૂના મુજબ, નહીં તો બિલ મુજબ) · સારા = ઇંચ × ટુકડા × 0.0254 · ગુમ = આવવા જોઈએ − સારા − ભંગાર · ઘટ % = (આવવા જોઈએ − સારા) ÷ આવવા જોઈએ.</p><div id="cjTable"></div></div>
+  <div class="panel"><div class="panel-head"><h3>પાછા આવેલા ટુકડા</h3>${exportButtons('cr')}</div><div id="crTable"></div></div>`;
+
+  const cf = $('#cutForm');
+  const lot = () => lots.find(l => l.id === Number(cf.elements.lot_id.value));
+  const cutInfo = () => {
+    const l = lot(), r = n(cf.elements.rolls.value);
+    $('#cutLab').value = money(r * n(cf.elements.labour.value));
+    $('#cutInfo').innerHTML = l ? `બાકી: <b>${fmt(l.rolls_available)} રોલ</b> · ${mtr(l.m_per_roll)}/રોલ ${l.actual_m_per_roll !== null ? '(નમૂના મુજબ)' : '(બિલ મુજબ)'} · આ job માં ≈ <b>${mtr(r * n(l.m_per_roll))}</b>` : '';
+  };
+  cf.elements.lot_id.onchange = cutInfo; cf.elements.rolls.oninput = cutInfo; cf.elements.labour.oninput = cutInfo;
+  cf.elements.worker.oninput = () => { const r = lastRate(cf.elements.worker.value.trim()); if (r !== undefined && !n(cf.elements.labour.value)) { cf.elements.labour.value = n(r); cutInfo(); } };
+  cf.elements.labour.onfocus = () => cf.elements.labour.select();
+  cf.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(cf); const l = lot();
+    if (l && Math.trunc(n(d.rolls)) > l.rolls_available) throw new Error(`આ lot માં ફક્ત ${fmt(l.rolls_available)} રોલ બાકી છે`);
+    const no = await rpc('send_to_cutting', { p_date: d.date, p_lot_id: Number(d.lot_id), p_rolls: Math.trunc(n(d.rolls)), p_worker: d.worker, p_labour_per_roll: n(d.labour), p_remarks: d.remarks || null });
+    toast(`Cutting job ${no} saved`, 'ok'); route();
+  }); };
+
+  const rf = $('#crForm');
+  const job = () => jobs.find(j => j.id === Number(rf.elements.job_id.value));
+  const info = () => {
+    const j = job(); if (!j) { $('#crInfo').innerHTML = ''; return; }
+    const good = n(j.good_m) + $$('.crl', rf).reduce((a, l) => a + n($('.ci', l).value) * n($('.cp', l).value) * 0.0254, 0);
+    const gpm = lots.find(l => l.id === j.lot_id)?.grams_per_meter;
+    const scrap = n(j.scrap_m) + n(rf.elements.scrap_m.value) + (gpm ? n(rf.elements.scrap_g.value) / n(gpm) : 0);
+    const exp = n(j.expected_m), w = exp ? (exp - good) / exp * 100 : 0, miss = exp - good - scrap, over = w > n(j.wastage_limit_pct);
+    $('#crInfo').innerHTML = `<div>આવવા જોઈએ <b>${mtr(exp)}</b></div><div>સારા ટુકડા <b>${mtr(good.toFixed(2))}</b></div><div>ભંગાર <b>${mtr(scrap.toFixed(2))}</b>${!gpm && n(rf.elements.scrap_g.value) ? ' <span class="muted">(ગ્રામ→m માટે lot નો નમૂનો જોઈએ)</span>' : ''}</div><div>ગુમ <b>${mtr(miss.toFixed(2))}</b></div><div class="${over ? 'bad' : 'good'}">ઘટ <b>${w.toFixed(2)}%</b> (મર્યાદા ${n(j.wastage_limit_pct)}%)</div>`;
+  };
+  rf.elements.job_id.onchange = () => {
+    const j = job();
+    $('#inchList').innerHTML = j ? sizes.filter(z => z.chain_id === j.chain_id).map(z => `<option value="${n(z.size_inch)}">`).join('') : '';
+    info();
+  };
+  rf.elements.scrap_m.oninput = info; rf.elements.scrap_g.oninput = info;
+  const addLine = () => {
+    const d = document.createElement('div'); d.className = 'line crl'; d.style.gridTemplateColumns = '1fr 1fr 36px';
+    d.innerHTML = `<label>સાઇઝ (ઇંચ)<input class="ci" type="number" min="0.01" step="0.01" list="inchList" placeholder="0.50"></label>
+      <label>ટુકડા<input class="cp" type="number" min="1" step="1"></label><button type="button" class="x-btn">✕</button>`;
+    $$('input', d).forEach(i => i.oninput = info);
+    $('.x-btn', d).onclick = () => { if ($$('.crl', rf).length > 1) { d.remove(); info(); } };
+    $('#crLines').appendChild(d);
+  };
+  $('#crAdd').onclick = addLine; addLine();
+  rf.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(rf);
+    const ls = $$('.crl', rf).map(l => ({ size_inch: n($('.ci', l).value), pieces: Math.trunc(n($('.cp', l).value)) })).filter(x => x.size_inch > 0 && x.pieces > 0);
+    if (!ls.length && !n(d.scrap_m) && !n(d.scrap_g)) throw new Error('ટુકડા અથવા ભંગાર નાખો');
+    const no = await rpc('add_cutting_return', { p_date: d.date, p_job_id: Number(d.job_id), p_lines: ls, p_scrap_meters: n(d.scrap_m), p_scrap_grams: n(d.scrap_g), p_remarks: d.remarks || null });
+    toast(`Saved: ${no}`, 'ok'); route();
+  }); };
+
+  const jcols = [{ k: 'job_no', l: 'Job' }, { k: 'send_date', l: 'મોકલ્યા', f: 'date' }, { k: 'chain_name', l: 'Chain' }, { k: 'lot_no', l: 'Lot' }, { k: 'supplier', l: 'વેપારી' },
+    { k: 'worker_name', l: 'કારીગર' }, { k: 'rolls', l: 'રોલ', f: 'num', total: 1 }, { k: 'labour_amount', l: 'મજૂરી', f: 'money', total: 1 },
+    { k: 'expected_m', l: 'આવવા જોઈએ m', f: v => n(v).toLocaleString('en-IN'), x: v => n(v), numeric: 1, total: 1 },
+    { k: 'pieces_received', l: 'ટુકડા', f: 'num', total: 1 }, { k: 'good_m', l: 'સારા m', f: v => n(v).toLocaleString('en-IN'), x: v => n(v), numeric: 1, total: 1 },
+    { k: 'scrap_m', l: 'ભંગાર m', f: v => n(v).toLocaleString('en-IN'), x: v => n(v), numeric: 1, total: 1 },
+    { k: 'missing_m', l: 'ગુમ m', f: v => v === null ? '—' : n(v).toLocaleString('en-IN'), x: v => v ?? '', numeric: 1 },
+    { k: 'wastage_pct', l: 'ઘટ %', f: (v, r) => v === null ? '<span class="pill">કટિંગમાં</span>' : `<span class="pill ${r.over_limit ? 'bad' : 'ok'}">${v}%</span>`, x: v => v ?? 'pending' },
+    { k: 'cost_per_good_m', l: '₹/સારો m', f: v => v === null ? '—' : '₹' + n(v).toFixed(2), x: v => v ?? '', numeric: 1 },
+    ...(S.isAdmin ? [{ k: 'id', l: '', noExport: 1, f: v => `<button class="btn small danger" data-deljob="${v}">Delete</button>` }] : [])];
+  $('#cjTable').innerHTML = table(jcols, jobs, { empty: 'હજુ કોઈ રોલ કટિંગમાં મોકલ્યા નથી' });
+  const rcols = [{ k: 'return_no', l: 'Return' }, { k: 'return_date', l: 'Date', f: 'date' }, { k: 'job_no', l: 'Job' }, { k: 'worker_name', l: 'કારીગર' },
+    { k: 'chain_name', l: 'Chain' }, { k: 'size_inch', l: 'સાઇઝ', f: v => inch(v), x: v => n(v) + ' inch' }, { k: 'pieces', l: 'ટુકડા', f: 'num', total: 1 },
+    { k: 'created_by', l: 'User' }, ...(S.isAdmin ? [{ k: 'return_id', l: '', noExport: 1, f: v => `<button class="btn small danger" data-delret="${v}">Delete</button>` }] : [])];
+  $('#crTable').innerHTML = table(rcols, lines, { empty: 'હજુ કંઈ પાછું આવ્યું નથી' });
+  bindExport(el, 'cj', () => ({ title: 'Chain Cutting Jobs – Wastage', cols: jcols, rows: jobs }));
+  bindExport(el, 'cr', () => ({ title: 'Chain Cutting Returns', cols: rcols, rows: lines }));
+  const del = (sel, type, msg) => $$(sel, el).forEach(b => b.onclick = () => busy(b, async () => {
+    if (!confirm(msg)) return; await rpc('delete_txn', { p_type: type, p_id: Number(Object.values(b.dataset)[0]) }); toast('Deleted', 'ok'); route();
+  }));
+  del('[data-deljob]', 'cutting', 'આ job ડિલીટ કરવો છે? રોલ પાછા lot માં આવશે.');
+  del('[data-delret]', 'cutting_return', 'આ return (બધી સાઇઝ અને ભંગાર) ડિલીટ થશે. આગળ વધવું છે?');
+};
+
+/* ---------- 3. CHAIN PIECES STOCK ---------- */
+PAGES['chain-stock'] = async (el) => {
+  await loadMasters();
+  const [pieces, outs, cs, flow] = await Promise.all([
+    fetchAll('v_chain_piece_stock', b => b.order('chain_name').order('size_inch')),
+    fetchAll('v_chain_piece_outs', b => b.order('created_at', { ascending: false })),
+    fetchAll('chains', b => b.order('name')),
+    chainFlow('chain-stock'),
+  ]);
+  const active = pieces.filter(p => p.active);
+  el.innerHTML = `${flow}
+  <div class="panel"><div class="panel-head"><h3>🧩 Chain Pieces Indicator</h3>${IND_LEGEND}</div>
+    ${active.length ? indicatorGroups(active, pieceCard) : '<div class="empty">હજુ કોઈ ટુકડા નથી. <a href="#/cutting">Chain Cutting</a> માં "પાછું આવ્યું" ની entry કરો.</div>'}</div>
+  <div class="panel"><div class="panel-head"><h3>ઇંચ પ્રમાણે ટુકડાનો સ્ટોક</h3>${exportButtons('cps')}</div>
+    <p class="sub">Max Capacity નાખી Save દબાવો. ટુકડાની કિંમત = ઇંચ × 0.0254 × (ચેન + મજૂરી) ÷ સારા મીટર – એટલે ઘટનો ખર્ચ પણ આવી જાય છે.</p><div id="cpsTable"></div>
+    <details class="add-size"><summary>+ નવી સાઇઝ / જૂના પડેલા ટુકડા ઉમેરો</summary>
+      <form id="szForm" class="form-grid" style="margin-top:10px">
+        <label>ચેન *<select name="chain_id" required><option value="">ચેન પસંદ કરો</option>${cs.map(c => `<option value="${c.id}">${esc(chainName(c.name, c.size_mm))}</option>`).join('')}</select></label>
+        <label>સાઇઝ (ઇંચ) *<input name="size_inch" type="number" min="0.01" step="0.01" required></label>
+        <label>Opening Stock (ટુકડા)<input name="opening_stock" type="number" min="0" step="1" value="0"></label>
+        <label>Max Capacity<input name="max_capacity" type="number" min="0" step="1" value="0"></label>
+        <label>&nbsp;<button class="btn primary">Add Size</button></label>
+      </form></details></div>
+  <div class="panel"><h3>ટુકડા વપરાશ (Pieces Out)</h3>
+    <form id="poForm"><div class="form-grid">
+      <label>તારીખ *<input name="date" type="date" required value="${today()}"></label>
+      <label>ચેન – સાઇઝ *<select name="size_id" required><option value="">સાઇઝ પસંદ કરો</option>${active.map(p => `<option value="${p.id}">${esc(chainName(p.chain_name, p.chain_mm))} – ${inch(p.size_inch)} | stock ${fmt(p.available)}</option>`).join('')}</select></label>
+      <label>ટુકડા *<input name="pieces" type="number" min="1" step="1" required></label>
+      <label>Team Member<select name="member_id">${memberOptions('', { placeholder: '— (optional) —' })}</select></label>
+      <label>Design No<input name="design_no" list="designList"></label>
+      <label>Purpose<input name="purpose" placeholder="Production / Sample"></label>
+    </div>${designDatalist()}<div class="form-actions"><button class="btn primary">Save Pieces Out</button></div></form></div>
+  <div class="panel"><div class="panel-head"><h3>Pieces Out Entries</h3>${exportButtons('cpo')}</div><div id="poTable"></div></div>`;
+
+  const scols = [{ k: 'chain_name', l: 'Chain' }, { k: 'chain_mm', l: 'MM', f: v => n(v) ? size(v) : '—', x: v => n(v) }, { k: 'size_inch', l: 'સાઇઝ', f: v => `<b>${inch(v)}</b>`, x: v => n(v) + ' inch' },
+    { k: 'opening_stock', l: 'Opening', f: (v, r) => `<input type="number" min="0" step="1" class="cps-open" data-id="${r.id}" value="${v}" style="width:90px">`, x: v => v, numeric: 1 },
+    { k: 'received', l: 'કટિંગથી આવ્યા', f: 'num', total: 1 }, { k: 'used', l: 'વપરાયા', f: 'num', total: 1 },
+    { k: 'available', l: 'સ્ટોક', f: v => `<b>${fmt(v)}</b>`, x: v => v, numeric: 1, total: 1 },
+    { k: 'max_capacity', l: 'Max Capacity', f: (v, r) => `<input type="number" min="0" step="1" class="cps-max" data-id="${r.id}" value="${v}" style="width:100px">`, x: v => v, numeric: 1 },
+    { k: 'stock_pct', l: 'Indicator', f: v => `<span class="pill dot c-${colorOf(v)}">${v === null ? '—' : v + '%'}</span>`, x: v => v === null ? '' : v + '%' },
+    { k: 'piece_cost', l: '₹ / ટુકડો', f: v => '₹' + n(v).toFixed(4), x: v => n(v), numeric: 1 }, { k: 'stock_value', l: 'કિંમત', f: 'money', total: 1 },
+    { k: 'id', l: '', noExport: 1, f: v => `<button class="btn small" data-save="${v}">Save</button>` }];
+  $('#cpsTable').innerHTML = table(scols, pieces, { empty: 'હજુ કોઈ સાઇઝ નથી' });
+  $$('[data-save]', el).forEach(b => b.onclick = () => busy(b, async () => {
+    const id = b.dataset.save;
+    await q(sb.from('chain_piece_sizes').update({ max_capacity: Math.trunc(n($(`.cps-max[data-id="${id}"]`, el).value)), opening_stock: Math.trunc(n($(`.cps-open[data-id="${id}"]`, el).value)) }).eq('id', id));
+    toast('Saved', 'ok'); route();
+  }));
+  $('#szForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(e.target);
+    await q(sb.from('chain_piece_sizes').insert({ chain_id: Number(d.chain_id), size_inch: Math.round(n(d.size_inch) * 100) / 100, opening_stock: Math.trunc(n(d.opening_stock)), max_capacity: Math.trunc(n(d.max_capacity)) }));
+    toast('Size added', 'ok'); route();
+  }); };
+  const pf = $('#poForm');
+  pf.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(pf); const p = pieces.find(x => x.id === Number(d.size_id));
+    if (p && Math.trunc(n(d.pieces)) > p.available) throw new Error(`ટુકડા ઓછા છે: ${fmt(p.available)} છે`);
+    const no = await rpc('add_piece_out', { p_date: d.date, p_size_id: Number(d.size_id), p_pieces: Math.trunc(n(d.pieces)), p_member_id: d.member_id ? Number(d.member_id) : null, p_design_no: d.design_no || null, p_purpose: d.purpose || null, p_remarks: null });
+    toast(`Saved: ${no}`, 'ok'); route();
+  }); };
+  const ocols = [{ k: 'txn_no', l: 'Txn' }, { k: 'out_date', l: 'Date', f: 'date' }, { k: 'chain_name', l: 'Chain' }, { k: 'size_inch', l: 'સાઇઝ', f: v => inch(v), x: v => n(v) + ' inch' },
+    { k: 'pieces', l: 'ટુકડા', f: 'num', total: 1 }, { k: 'member_name', l: 'Team Member' }, { k: 'design_no', l: 'Design' }, { k: 'purpose', l: 'Purpose' }, { k: 'created_by', l: 'User' },
+    ...(S.isAdmin ? [{ k: 'id', l: '', noExport: 1, f: v => `<button class="btn small danger" data-delpo="${v}">Delete</button>` }] : [])];
+  $('#poTable').innerHTML = table(ocols, outs, { empty: 'હજુ કોઈ ટુકડા વપરાયા નથી' });
+  $$('[data-delpo]', el).forEach(b => b.onclick = () => busy(b, async () => {
+    if (!confirm('Delete this entry?')) return; await rpc('delete_txn', { p_type: 'piece_out', p_id: Number(b.dataset.delpo) }); toast('Deleted', 'ok'); route();
+  }));
+  bindExport(el, 'cps', () => ({ title: 'Chain Pieces Stock', cols: scols, rows: pieces }));
+  bindExport(el, 'cpo', () => ({ title: 'Chain Pieces Out', cols: ocols, rows: outs }));
+};
+
+/* ---------- 4. WASTAGE REPORT: suppliers & workers ---------- */
+PAGES['chain-report'] = async (el) => {
+  const [sup, wk, flow] = await Promise.all([
+    fetchAll('v_chain_supplier_report', b => b.order('supplier')),
+    fetchAll('v_chain_worker_report', b => b.order('worker_name')),
+    chainFlow('chain-report'),
+  ]);
+  el.innerHTML = `${flow}
+  <div class="panel"><div class="panel-head"><h3>🏪 વેપારી રિપોર્ટ – કોણ પૂરા મીટર આપે છે?</h3>${exportButtons('rs')}</div>
+    <p class="sub"><b>નમૂનો m/રોલ</b> = માલ આવ્યો ત્યારે માપેલા · <b>સારા m/રોલ</b> = કટિંગ પછી ટુકડામાં નીકળેલા · <b>₹/સારો m</b> = ચેનનો ખરેખર ભાવ (ઘટ સાથે, મજૂરી વગર).</p><div id="rsT"></div></div>
+  <div class="panel"><div class="panel-head"><h3>✂ કારીગર રિપોર્ટ – કોની કેટલી ઘટ?</h3>${exportButtons('rw')}</div><div id="rwT"></div></div>`;
+  const scols = [{ k: 'supplier', l: 'વેપારી' }, { k: 'chain_name', l: 'Chain' }, { k: 'lots', l: 'Lots', f: 'num' }, { k: 'rolls', l: 'રોલ', f: 'num', total: 1 }, { k: 'amount', l: 'રકમ', f: 'money', total: 1 },
+    { k: 'bill_m_per_roll', l: 'બિલ m/રોલ', f: v => mtr(v), x: v => n(v), numeric: 1 },
+    { k: 'sample_m_per_roll', l: 'નમૂનો m/રોલ', f: (v, r) => v === null ? '—' : `<b style="color:${n(v) < n(r.bill_m_per_roll) ? 'var(--orange)' : 'var(--green)'}">${mtr(v)}</b>`, x: v => v ?? '', numeric: 1 },
+    { k: 'good_m_per_roll', l: 'સારા m/રોલ', f: v => v === null ? '—' : mtr(v), x: v => v ?? '', numeric: 1 },
+    { k: 'chain_cost_per_good_m', l: '₹/સારો m', f: v => v === null ? '—' : '₹' + n(v).toFixed(2), x: v => v ?? '', numeric: 1 }];
+  const wcols = [{ k: 'worker_name', l: 'કારીગર' }, { k: 'jobs', l: 'Jobs', f: 'num', total: 1 }, { k: 'rolls', l: 'રોલ', f: 'num', total: 1 }, { k: 'rolls_pending', l: 'બાકી રોલ', f: 'num', total: 1 },
+    { k: 'labour', l: 'મજૂરી', f: 'money', total: 1 }, { k: 'expected_m', l: 'આવવા જોઈએ m', f: v => v === null ? '—' : n(v).toLocaleString('en-IN'), x: v => v ?? '', numeric: 1 },
+    { k: 'good_m', l: 'સારા m', f: v => n(v).toLocaleString('en-IN'), x: v => n(v), numeric: 1 }, { k: 'scrap_m', l: 'ભંગાર m', f: v => n(v).toLocaleString('en-IN'), x: v => n(v), numeric: 1 },
+    { k: 'missing_m', l: 'ગુમ m', f: v => v === null ? '—' : n(v).toLocaleString('en-IN'), x: v => v ?? '', numeric: 1 },
+    { k: 'wastage_pct', l: 'ઘટ %', f: v => v === null ? '—' : `<b>${v}%</b>`, x: v => v ?? '', numeric: 1 }];
+  $('#rsT').innerHTML = table(scols, sup, { empty: 'હજુ કોઈ રોલ આવ્યા નથી' });
+  $('#rwT').innerHTML = table(wcols, wk, { empty: 'હજુ કોઈ કટિંગ નથી' });
+  bindExport(el, 'rs', () => ({ title: 'Chain Supplier Report', cols: scols, rows: sup }));
+  bindExport(el, 'rw', () => ({ title: 'Chain Worker Wastage Report', cols: wcols, rows: wk }));
 };
 
 /* =====================================================================
