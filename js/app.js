@@ -272,7 +272,6 @@ const NAV = [
   ['team', '👤', 'Team Members'],
   ['issue', '➜', 'Material Issue'],
   ['return', '↩', 'Material Return'],
-  ['consumption', '✓', 'Consumption (વૈકલ્પિક)'],
   ['accounts', '₹', 'Member Account'],
   ['Reports'],
   ['design-report', '◆', 'Design-wise Usage'],
@@ -868,66 +867,6 @@ PAGES.return = async (el, arg) => {
   $('#rTable').innerHTML = table(cols, recent);
   bindExport(el, 'ret', () => ({ title: 'Material Return Report', cols, rows: recent }));
   bindDelete(el, 'return');
-};
-
-/* =====================================================================
-   MATERIAL CONSUMPTION ENTRY (design-wise, multiple designs per line)
-   ===================================================================== */
-PAGES.consumption = async (el) => {
-  await loadMasters();
-  const recent = await fetchAll('v_consumptions', b => b.order('created_at', { ascending: false }));
-  el.innerHTML = `
-  <div class="panel"><h3>Material Consumption Entry (વૈકલ્પિક)</h3><p class="sub"><b>સામાન્ય રીતે જરૂર નથી</b> – Material Return માં "Issue પૂરો કરો" કરશો એટલે વપરાશ આપમેળે ગણાય છે. એક material ઘણી ડિઝાઇનમાં વહેંચીને લખવું હોય ત્યારે જ અહીં entry કરો.</p>
-    <form id="cForm"><div class="form-grid">
-      <label>Consumption Date *<input name="date" type="date" required value="${today()}"></label>
-      <label>Team Member Name *<select name="member_id" required>${memberOptions('', { activeOnly: false })}</select></label>
-      <label>Issue Number / Material / Size *<select name="issue_item" required><option value="">Select team member first</option></select></label>
-      <label>Pending with member<input id="cPending" readonly></label>
-    </div>${designDatalist()}
-    <h3 style="margin-top:6px">Designs</h3>
-    <div id="cRows" class="lines"></div>
-    <div class="form-actions"><button type="button" class="btn" id="cAdd">+ Add another design</button><button class="btn primary">Save Consumption</button></div></form></div>
-  <div class="panel"><div class="panel-head"><h3>Consumption Entries</h3>${exportButtons('con')}</div><div id="cTable"></div></div>`;
-  const f = $('#cForm'); let lines = [];
-  const cur = () => lines.find(l => l.issue_item_id === Number(f.elements.issue_item.value));
-  f.elements.member_id.onchange = async () => {
-    const id = f.elements.member_id.value; lines = id ? await pendingLines(id) : [];
-    f.elements.issue_item.innerHTML = lines.length ? '<option value="">Select issued material</option>' + lines.map(l =>
-      `<option value="${l.issue_item_id}">${esc(l.issue_no)} | ${esc(l.material_name)} ${size(l.size_mm)} | pending ${fmt(l.pending)}</option>`).join('')
-      : '<option value="">No pending material with this member</option>';
-    $('#cPending').value = '';
-    f.elements.issue_item.dispatchEvent(new Event('change'));
-    $$('.cb', f).forEach(i => i.value = memById(id)?.branch || '');
-  };
-  f.elements.issue_item.onchange = () => { const l = cur(); $('#cPending').value = l ? fmt(l.pending) + ' pcs' : ''; };
-  const addRow = () => {
-    const d = document.createElement('div'); d.className = 'line design';
-    d.innerHTML = `<label>Design Number *<input class="cd" list="designList" required></label><label>Design Name<input class="cn"></label>
-      <label>Actual Used Qty *<input class="cq" type="number" min="1" step="1" required></label>
-      <label>Branch / Unit<input class="cb" list="cBranches" value="${esc(memById(f.elements.member_id.value)?.branch || '')}"></label>
-      <label>Remarks<input class="cr"></label><button type="button" class="x-btn">✕</button>`;
-    $('.cd', d).onchange = () => { const ds = S.designs.find(x => x.design_no.toUpperCase() === $('.cd', d).value.trim().toUpperCase()); if (ds && !$('.cn', d).value) $('.cn', d).value = ds.design_name || ''; };
-    $('.x-btn', d).onclick = () => { if ($$('#cRows .line').length > 1) d.remove(); };
-    $('#cRows').appendChild(d);
-  };
-  $('#cRows').insertAdjacentHTML('beforebegin', `<datalist id="cBranches">${branchList().map(b => `<option value="${esc(b)}">`).join('')}</datalist>`);
-  $('#cAdd').onclick = addRow; addRow();
-  f.onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
-    const d = formData(f); const l = cur(); if (!l) throw new Error('Select the issued material');
-    const rows = $$('#cRows .line').map(r => ({ dn: $('.cd', r).value.trim(), name: $('.cn', r).value.trim(), qty: Math.trunc(n($('.cq', r).value)), br: $('.cb', r).value.trim(), rm: $('.cr', r).value.trim() })).filter(x => x.dn && x.qty > 0);
-    if (!rows.length) throw new Error('Add at least one design with quantity');
-    const tot = sum(rows, 'qty'); if (tot > l.pending) throw new Error(`Total used ${tot} is more than pending ${l.pending} with the team member`);
-    const nos = [];
-    for (const x of rows) nos.push(await rpc('add_consumption', { p_date: d.date, p_issue_item_id: l.issue_item_id, p_design_no: x.dn, p_design_name: x.name || null, p_qty: x.qty, p_branch: x.br || null, p_remarks: x.rm || null }));
-    toast(`Consumption saved: ${nos.join(', ')}`, 'ok'); route();
-  }); };
-  const cols = [{ k: 'txn_no', l: 'Txn ID' }, { k: 'cons_date', l: 'Date', f: 'date' }, { k: 'member_name', l: 'Team Member' }, { k: 'issue_no', l: 'Issue No' },
-    { k: 'material_name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'design_no', l: 'Design No' }, { k: 'design_name', l: 'Design Name' },
-    { k: 'qty', l: 'Used Qty', f: 'num', total: 1 }, { k: 'cost', l: 'Cost', f: 'money', total: 1 }, { k: 'branch', l: 'Branch' }, { k: 'created_by', l: 'User' }, { k: 'remarks', l: 'Remarks' },
-    ...(S.isAdmin ? [{ k: 'id', l: '', noExport: 1, f: v => `<button class="btn small danger" data-del="${v}">Delete</button>` }] : [])];
-  $('#cTable').innerHTML = table(cols, recent);
-  bindExport(el, 'con', () => ({ title: 'Material Consumption Report', cols, rows: recent }));
-  bindDelete(el, 'consumption');
 };
 
 /* =====================================================================
