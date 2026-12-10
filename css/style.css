@@ -242,7 +242,3 @@ label.inline input { width: auto; }
 .btn.wa:hover { background: #1ebe5a; }
 .min-alert { background: #fff1f1; border: 1px solid #f0b9b9; color: #8f2f2f; border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; font-size: 13.5px; }
 .min-alert a { color: var(--red); font-weight: 600; }
-
-/* chain */
-details.add-size { margin-top: 14px; } details.add-size summary { cursor: pointer; color: var(--gold); font-weight: 600; }
-.ind b { font-weight: 700; }

@@ -121,17 +121,6 @@ const TOOLS = {
       return { count: rows.length, total_pieces: rows.reduce((s, r) => s + r.pieces, 0), total_amount_rs: r2(rows.reduce((s, r) => s + r.amount_rs, 0)), purchases: rows.slice(0, MAX_ROWS) };
     },
   },
-  get_chain_pieces: {
-    description: 'Chain cutting: cut chain pieces stock by inch size (available, received, used, max capacity, %), and cutting jobs (meters sent, worker, labour, pieces back, meters pending).',
-    parameters: { type: 'object', properties: { chain: { type: 'string', description: 'chain name; empty = all' } } },
-    run: async (t, a) => {
-      const pieces = (await db(t, 'v_chain_piece_stock?select=chain_name,chain_mm,size_inch,available,received,used,max_capacity,stock_pct&order=chain_name,size_inch'))
-        .filter(r => matches(`${r.chain_name} ${r.chain_mm} mm`, a.chain));
-      const jobs = (await db(t, 'v_cutting_jobs?select=job_no,send_date,chain_name,chain_mm,meters,worker_name,labour_amount,pieces_received,meters_received,meters_pending&order=send_date.desc'))
-        .filter(r => matches(`${r.chain_name} ${r.chain_mm} mm`, a.chain));
-      return { pieces: pieces.slice(0, MAX_ROWS), cutting_jobs: jobs.slice(0, MAX_ROWS) };
-    },
-  },
   get_material_history: {
     description: 'Full ledger of ONE material: purchase, issue, consumption, return, stock-out with running company balance.',
     parameters: { type: 'object', properties: { material: { type: 'string', description: 'material name and size, e.g. "plain paro 2mm"' } }, required: ['material'] },
@@ -156,7 +145,6 @@ Rules:
 - Be short and clear. Use Indian number format and ₹ for money. Use small lists or tables when helpful.
 - Stock % colours: 0–25 RED, 25–50 ORANGE, 50–75 YELLOW, 75–100 GREEN.
 - Pending with member = issued − used − returned. Available stock = opening + purchase − issued + returned − other out.
-- Chain rolls are stocked in meters; cut chain pieces are counted by inch size (Chain Cutting / Chain Pieces Stock pages).
 - You are read-only. You cannot add, edit or delete entries. If asked, explain which page in the menu to use (Material Master, Material In-Stock, Material Out-Stock, Team Members, Material Issue, Material Return, Consumption Entry, Member Account, Design-wise Usage, Reports & Export, Material History).
 - If a name is ambiguous, list the options and ask.
 - Only talk about this business software and its data.`;
