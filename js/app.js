@@ -1288,7 +1288,58 @@ PAGES.users = async (el) => {
 /* =====================================================================
    AI ASSISTANT (bottom-right). Server function /api/chat keeps the OpenAI key secret.
    ===================================================================== */
-const AI = { msgs: [], busy: false };
+const AI = { msgs: [], busy: false, chatId: null, loaded: false, view: 'chat' };
+/* ---- saved chats (Supabase: ai_chats / ai_messages, each login sees only its own) ---- */
+const cleanActions = acts => acts ? acts.map(({ saving, ...a }) => a) : null;
+let aiQueue = Promise.resolve();
+function aiPersist(m) { aiQueue = aiQueue.then(() => aiPersistNow(m)); return aiQueue; }
+async function aiPersistNow(m) {
+  try {
+    if (!AI.chatId) {
+      const first = AI.msgs.find(x => x.role === 'user')?.content || 'નવી ચેટ';
+      const c = await q(sb.from('ai_chats').insert({ title: first.slice(0, 60) }).select('id').single());
+      AI.chatId = c.id;
+    }
+    const r = await q(sb.from('ai_messages').insert({ chat_id: AI.chatId, role: m.role, content: m.content, actions: cleanActions(m.actions) }).select('id').single());
+    m.id = r.id;
+    await q(sb.from('ai_chats').update({ updated_at: new Date().toISOString() }).eq('id', AI.chatId));
+  } catch (e) { console.warn('chat save failed', e); }
+}
+function aiPersistActions(m) { aiQueue = aiQueue.then(() => aiPersistActionsNow(m)); return aiQueue; }
+async function aiPersistActionsNow(m) {
+  if (!m?.id) return;
+  try { await q(sb.from('ai_messages').update({ actions: cleanActions(m.actions) }).eq('id', m.id)); } catch (e) { console.warn(e); }
+}
+async function aiLoadChat(id) {
+  const rows = await fetchAll('ai_messages', b => b.eq('chat_id', id).order('id'));
+  AI.chatId = id; AI.msgs = rows.map(r => ({ id: r.id, role: r.role, content: r.content, actions: r.actions || undefined }));
+  AI.view = 'chat'; aiRender();
+}
+async function aiLoadLatest() {
+  if (AI.loaded) return; AI.loaded = true;
+  try {
+    const c = await q(sb.from('ai_chats').select('id').order('updated_at', { ascending: false }).limit(1));
+    if (c.length && !AI.msgs.length) await aiLoadChat(c[0].id);
+  } catch (e) { console.warn(e); }
+}
+function aiNewChat() { if (AI.busy) return; AI.chatId = null; AI.msgs = []; AI.view = 'chat'; aiRender(); $('#aiInput').focus(); }
+async function aiShowHistory() {
+  if (AI.busy) return;
+  AI.view = 'hist'; const box = $('#aiMsgs');
+  box.innerHTML = '<div class="ai-msg bot"><p>લોડ થાય છે…</p></div>';
+  let list = [];
+  try { list = await q(sb.from('ai_chats').select('id,title,updated_at').order('updated_at', { ascending: false }).limit(200)); } catch (e) { box.innerHTML = `<div class="ai-card-e">⚠️ ${esc(errMsg(e))}</div>`; return; }
+  box.innerHTML = `<div class="ai-hist-h"><b>🕘 જૂની ચેટ (${list.length})</b><button type="button" class="btn small" id="aiBack">← પાછા</button></div>`
+    + (list.length ? list.map(c => `<div class="ai-hist ${c.id === AI.chatId ? 'cur' : ''}" data-chat="${c.id}"><div><div class="t">${esc(c.title)}</div><div class="d">${esc(new Date(c.updated_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }))}</div></div><button type="button" class="ai-del" data-delchat="${c.id}" title="ડિલીટ">🗑</button></div>`).join('')
+      : '<div class="empty">હજી કોઈ ચેટ સેવ નથી</div>');
+  $('#aiBack').onclick = () => { AI.view = 'chat'; aiRender(); };
+  $$('[data-chat]', box).forEach(d => d.onclick = e => { if (!e.target.closest('[data-delchat]')) aiLoadChat(Number(d.dataset.chat)); });
+  $$('[data-delchat]', box).forEach(b => b.onclick = async () => {
+    if (!confirm('આ ચેટ ડિલીટ કરવી છે? (એન્ટ્રીઓ ડિલીટ નહીં થાય, ફક્ત વાતચીત)')) return;
+    try { await q(sb.from('ai_chats').delete().eq('id', b.dataset.delchat)); if (Number(b.dataset.delchat) === AI.chatId) { AI.chatId = null; AI.msgs = []; } toast('ચેટ ડિલીટ થઈ', 'ok'); aiShowHistory(); }
+    catch (e) { toast(errMsg(e), 'err'); }
+  });
+}
 const AI_SUGGEST = ['આજે કયો સ્ટોક ઓછો (RED) છે?', 'કંપનીમાં કેટલા રૂપિયાનો સ્ટોક છે?', 'કોની પાસે કેટલો માલ બાકી છે?', 'J001 ડિઝાઇનમાં કયું મટિરિયલ વપરાયું?'];
 function mdLite(t) {
   const lines = esc(t).split('\n'); let html = '', inList = false, table = [];
@@ -1319,7 +1370,7 @@ function aiRender() {
     + (AI.busy ? '<div class="ai-msg bot"><p class="ai-typing"><span></span><span></span><span></span></p></div>' : '');
   $$('.ai-chip', box).forEach(b => b.onclick = () => aiAsk(b.textContent));
   $$('[data-aisave]', box).forEach(b => b.onclick = () => aiSave(b, ...b.dataset.aisave.split(',').map(Number)));
-  $$('[data-aicancel]', box).forEach(b => b.onclick = () => { const [mi, ai] = b.dataset.aicancel.split(',').map(Number); AI.msgs[mi].actions[ai].state = 'cancel'; aiRender(); });
+  $$('[data-aicancel]', box).forEach(b => b.onclick = () => { const [mi, ai] = b.dataset.aicancel.split(',').map(Number); AI.msgs[mi].actions[ai].state = 'cancel'; aiPersistActions(AI.msgs[mi]); aiRender(); });
   box.scrollTop = box.scrollHeight;
 }
 function aiCard(a, mi, ai) {
@@ -1350,21 +1401,24 @@ async function aiSave(btn, mi, ai) {
   try {
     const no = await aiExec(a);
     a.state = 'done'; a.result = no;
-    AI.msgs.push({ role: 'assistant', content: `✅ ${a.title} સેવ થયું${no && no !== 'Updated' ? ' – ' + no : ''}.` });
+    const note = { role: 'assistant', content: `✅ ${a.title} સેવ થયું${no && no !== 'Updated' ? ' – ' + no : ''}.` };
+    AI.msgs.push(note); aiPersistActions(AI.msgs[mi]); aiPersist(note);
     toast(`${a.title} સેવ થયું`, 'ok');
     try { await loadMasters(); route(); } catch (e) {}
-  } catch (e) { a.state = 'err'; a.err = errMsg(e); }
+  } catch (e) { a.state = 'err'; a.err = errMsg(e); aiPersistActions(AI.msgs[mi]); }
   a.saving = false; aiRender();
 }
 async function aiAsk(text) {
   text = String(text || '').trim(); if (!text || AI.busy) return;
-  AI.msgs.push({ role: 'user', content: text }); AI.busy = true; aiRender();
+  const um = { role: 'user', content: text };
+  AI.msgs.push(um); AI.busy = true; AI.view = 'chat'; aiRender(); aiPersist(um);
   try {
     const { data } = await sb.auth.getSession();
     const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (data.session?.access_token || '') },
       body: JSON.stringify({ messages: AI.msgs.slice(-12).map(m => ({ role: m.role, content: m.content + (m.actions ? '\n[entries shown for confirmation: ' + m.actions.map(a => a.title + ' – ' + (a.state === 'done' ? 'SAVED ' + (a.result || '') : a.state === 'cancel' ? 'CANCELLED' : 'NOT SAVED YET')).join('; ') + ']' : '') })) }) });
     const j = await r.json().catch(() => ({}));
-    AI.msgs.push({ role: 'assistant', content: r.ok ? (j.reply || '…') : '⚠️ ' + (j.error || `Error ${r.status}`), actions: r.ok && Array.isArray(j.actions) && j.actions.length ? j.actions : undefined });
+    const bm = { role: 'assistant', content: r.ok ? (j.reply || '…') : '⚠️ ' + (j.error || `Error ${r.status}`), actions: r.ok && Array.isArray(j.actions) && j.actions.length ? j.actions : undefined };
+    AI.msgs.push(bm); if (r.ok) aiPersist(bm);
   } catch (e) { AI.msgs.push({ role: 'assistant', content: '⚠️ ' + e.message }); }
   AI.busy = false; aiRender();
 }
@@ -1436,7 +1490,9 @@ function voiceStop() {
 function initAI() {
   $('#aiFab').classList.remove('hidden');
   if (initAI.done) return; initAI.done = true;
-  $('#aiFab').onclick = () => { $('#aiPanel').classList.remove('hidden'); $('#aiFab').classList.add('hidden'); aiRender(); $('#aiInput').focus(); };
+  $('#aiFab').onclick = async () => { $('#aiPanel').classList.remove('hidden'); $('#aiFab').classList.add('hidden'); aiRender(); $('#aiInput').focus(); await aiLoadLatest(); };
+  $('#aiNew').onclick = aiNewChat;
+  $('#aiHist').onclick = () => AI.view === 'hist' ? (AI.view = 'chat', aiRender()) : aiShowHistory();
   $('#aiClose').onclick = () => { if (VOICE.on) voiceStop(); $('#aiPanel').classList.add('hidden'); $('#aiFab').classList.remove('hidden'); };
   $('#aiForm').onsubmit = e => { e.preventDefault(); if (VOICE.on) voiceStop(); const v = $('#aiInput').value; $('#aiInput').value = ''; aiAsk(v); };
   $('#aiInput').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#aiForm').requestSubmit(); } });
@@ -1468,7 +1524,7 @@ $('#authForm').onsubmit = async e => {
   } catch (err) { msg.className = 'msg err'; msg.textContent = /invalid login/i.test(err.message) ? 'મોબાઇલ નંબર / email અથવા password ખોટો છે' : err.message; }
   finally { btn.disabled = false; }
 };
-$('#logoutBtn').onclick = () => sb.auth.signOut();
+$('#logoutBtn').onclick = () => { AI.msgs = []; AI.chatId = null; AI.loaded = false; sb.auth.signOut(); };
 $('#pendingLogout').onclick = () => sb.auth.signOut();
 
 async function onSession(session) {

@@ -274,3 +274,14 @@ label.inline input { width: auto; }
 .ai-card-a { display: flex; gap: 8px; margin-top: 10px; }
 .ai-card-e { color: var(--red); margin-top: 6px; }
 .ai-card-r { margin-top: 6px; }
+/* AI saved chats */
+.ai-hbtn { background: transparent; border: 1px solid #555; color: #fff; border-radius: 6px; width: 30px; height: 28px; cursor: pointer; font-size: 14px; }
+.ai-hbtn:hover { background: #333; }
+.ai-hist-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+.ai-hist { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; cursor: pointer; background: #fff; }
+.ai-hist:hover { border-color: #e0c98f; background: #fffaf0; }
+.ai-hist.cur { border-color: var(--gold); }
+.ai-hist > div { flex: 1; min-width: 0; }
+.ai-hist .t { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ai-hist .d { font-size: 11.5px; color: var(--muted); }
+.ai-del { background: none; border: none; cursor: pointer; font-size: 15px; padding: 4px; }
