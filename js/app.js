@@ -1723,53 +1723,85 @@ sb.auth.onAuthStateChange((event, session) => {
 });
 
 /* =====================================================================
-   KEYBOARD: arrow keys move between boxes (◀ ▶ previous/next, ▲ ▼ box above/below)
-   – inside text: ◀ ▶ move the cursor and jump to the next box only at the start/end of the text
-   – an open material list keeps ▲ ▼ for choosing; Alt+▼ opens a list
+   KEYBOARD: the 4 arrow keys move anywhere in the software – menu, boxes, buttons, table buttons, links.
+   ◀ ▶ ▲ ▼ go to the nearest item in that direction. Inside text, ◀ ▶ move the cursor and jump only at the
+   start/end of the text. An open material list keeps ▲ ▼ for choosing; Alt+▼ opens a dropdown.
+   Enter opens / presses the item that has the focus.
    ===================================================================== */
-const NAV_SEL = 'input:not([type=hidden]):not([type=file]):not(.combo-native), select:not(.combo-native), textarea, button[type=submit]';
+const NAV_SEL = 'a[href], button, input:not([type=hidden]):not([type=file]):not(.combo-native), select:not(.combo-native), textarea, summary, [tabindex="0"]';
 function navFields(from) {
-  const scope = from.closest('#modal') || from.closest('#aiPanel') || from.closest('#view') || document.body;
-  return [...scope.querySelectorAll(NAV_SEL)].filter(x => !x.disabled && !x.readOnly && x.offsetParent !== null && x.getClientRects().length);
+  const modalOpen = !$('#modal').classList.contains('hidden');
+  const scope = modalOpen ? $('#modal') : (from && from.closest('#aiPanel')) || document.body;
+  const W = innerWidth;
+  return [...scope.querySelectorAll(NAV_SEL)].filter(x => {
+    if (x.disabled || x.readOnly || x.tabIndex < 0 || x.closest('.hidden') || x.closest('#aiPanel.hidden')) return false;
+    if (!modalOpen && x.closest('#modal')) return false;
+    if (scope === document.body && (x.closest('#aiPanel') || x.id === 'aiFab')) return false;
+    const r = x.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.right > 0 && r.left < W;   // visible, not an off-screen menu
+  });
+}
+function navFocus(t) {
+  t.focus({ preventScroll: true }); t.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  if (t.tagName === 'INPUT' && /^(text|number|search|tel|email|)$/.test(t.type || '')) { try { t.select(); } catch (e) {} }
 }
 function navGo(el, dir) {
-  const all = navFields(el), i = all.indexOf(el); if (i < 0) return false;
-  let t = null;
-  if (dir === 'next') t = all[i + 1];
-  else if (dir === 'prev') t = all[i - 1];
-  else {
-    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-    let best = Infinity;
-    all.forEach(x => {
-      if (x === el) return;
-      const q = x.getBoundingClientRect(), dy = (q.top + q.height / 2) - cy;
-      if (dir === 'down' ? dy <= r.height / 3 : dy >= -r.height / 3) return;
-      const dx = Math.abs(q.left + q.width / 2 - cx), score = Math.abs(dy) * 1 + dx * 2.5;
-      if (score < best) { best = score; t = x; }
-    });
+  const all = navFields(el); if (!all.length) return false;
+  if (!el || !all.includes(el)) {                               // nothing chosen yet: start in the page
+    const start = all.find(x => x.closest('#view') && x.matches('input,select,textarea')) || $('#nav a.active') || all[0];
+    navFocus(start); return true;
+  }
+  const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  let t = null, best = Infinity;
+  const inSide = x => !!x.closest('#sidebar'), vert = dir === 'up' || dir === 'down';
+  const pool = vert ? all.filter(x => inSide(x) === inSide(el)) : all;   // ▲ ▼ stay in the menu or in the page
+  pool.forEach(x => {
+    if (x === el) return;
+    const q = x.getBoundingClientRect(), dx = q.left + q.width / 2 - cx, dy = q.top + q.height / 2 - cy;
+    let main, side;
+    if (dir === 'right') { if (q.left < r.right - 4 || dx <= 0) return; main = q.left - r.right; side = Math.abs(dy); }
+    else if (dir === 'left') { if (q.right > r.left + 4 || dx >= 0) return; main = r.left - q.right; side = Math.abs(dy); }
+    else if (dir === 'down') { if (q.top < r.bottom - 4 || dy <= 0) return; main = q.top - r.bottom; side = Math.abs(dx); }
+    else { if (q.bottom > r.top + 4 || dy >= 0) return; main = r.top - q.bottom; side = Math.abs(dx); }
+    // same row / column wins; then nearest
+    const overlap = (dir === 'left' || dir === 'right') ? (q.bottom > r.top && q.top < r.bottom) : (q.right > r.left && q.left < r.right);
+    if (!vert && !overlap && !inSide(el) && !inSide(x)) return;   // ◀ ▶ stay on the same row; row end goes on in reading order
+    const score = Math.max(0, main) + side * (dir === 'left' || dir === 'right' ? 4 : 1.5) - (overlap ? 1e5 : 0);
+    if (score < best) { best = score; t = x; }
+  });
+  if (dir === 'right' && el.closest('#sidebar') && !(t && t.closest('#sidebar'))) {   // menu ▶ : into the page, top first
+    t = all.find(x => x.closest('#view') && x.matches('input,select,textarea')) || all.find(x => x.closest('#view')) || t;
+  }
+  if (!t && (dir === 'right' || dir === 'left')) {               // end of a row: go to next/previous in reading order
+    const i = all.indexOf(el); t = dir === 'right' ? all[i + 1] : all[i - 1];
   }
   if (!t) return false;
-  t.focus({ preventScroll: false }); t.scrollIntoView({ block: 'nearest' });
-  if (t.select && /^(text|number|search|tel|email|)$/.test(t.type || '') && t.tagName !== 'SELECT') { try { t.select(); } catch (e) {} }
-  return true;
+  navFocus(t); return true;
 }
 document.addEventListener('keydown', e => {
-  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return;
-  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
-  const el = e.target;
-  if (!el || !el.matches || !el.matches(NAV_SEL) || el.id === 'aiInput') return;
-  if (e.altKey) return;                                   // Alt+▼ = open a select list
-  const tag = el.tagName, type = (el.type || '').toLowerCase();
-  if (tag === 'TEXTAREA' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
-  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-    const textLike = (tag === 'INPUT' && /^(text|search|tel|email|password|url)$/.test(type)) || tag === 'TEXTAREA';
-    if (textLike) {
-      const len = el.value.length, a = el.selectionStart, b = el.selectionEnd;
-      const all = a === 0 && b === len && len > 0;                // whole text selected: arrow jumps
-      if (!all && (e.key === 'ArrowLeft' ? a > 0 || b > 0 : a < len || b < len)) return;
-    }
-    if (navGo(el, e.key === 'ArrowLeft' ? 'prev' : 'next')) e.preventDefault();
-    return;
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+  const dirs = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }, dir = dirs[e.key];
+  if (!dir) return;
+  let el = document.activeElement;
+  if (!el || el === document.body || el === document.documentElement) el = null;
+  if (el) {
+    if (el.id === 'aiInput' || el.closest('.combo-list')) return;
+    if (!el.matches(NAV_SEL)) { if (el.closest('input,textarea,select,[contenteditable]')) return; el = null; }
   }
-  if (navGo(el, e.key === 'ArrowUp' ? 'up' : 'down')) e.preventDefault();
+  if (el) {
+    const tag = el.tagName, type = (el.type || '').toLowerCase();
+    if (tag === 'TEXTAREA' && (dir === 'up' || dir === 'down')) return;
+    if (dir === 'left' || dir === 'right') {
+      const textLike = (tag === 'INPUT' && /^(text|search|tel|email|password|url)$/.test(type)) || tag === 'TEXTAREA';
+      if (textLike) {
+        const len = el.value.length, a = el.selectionStart, b = el.selectionEnd;
+        const whole = a === 0 && b === len && len > 0;
+        if (!whole && (dir === 'left' ? a > 0 || b > 0 : a < len || b < len)) return;
+      }
+    }
+  }
+  if (navGo(el, dir)) { e.preventDefault(); document.body.classList.add('kbnav'); }
+  else if (el && el.matches('input[type=number], input[type=date], select')) e.preventDefault();   // never change a value by accident
 });
+document.addEventListener('mousedown', () => document.body.classList.remove('kbnav'));
+document.addEventListener('touchstart', () => document.body.classList.remove('kbnav'), { passive: true });

@@ -304,3 +304,7 @@ label.inline input { width: auto; }
 .adv-actions { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
 .adv-tips li { margin-bottom: 10px; line-height: 1.55; }
 .adv-set summary { cursor: pointer; }
+/* keyboard focus: clearly show where the arrow keys are (only while using the keyboard) */
+body.kbnav :is(a, button, summary, select, input, textarea, [tabindex="0"]):focus {
+  outline: 3px solid #2f6fed !important; outline-offset: 2px; box-shadow: 0 0 0 5px rgba(47,111,237,.18) !important; }
+body.kbnav #nav a:focus { background: rgba(47,111,237,.28); color: #fff; }
