@@ -263,3 +263,14 @@ label.inline input { width: auto; }
 @media (max-width: 600px) { .used-box .v { font-size: 19px; } }
 .design-fixed { display: inline-block; padding: 4px 10px; background: #f3ead6; border-radius: 6px; color: #5a4310; white-space: nowrap; }
 .caps { text-transform: uppercase; }
+/* AI confirmation cards */
+.ai-card { border: 1px solid #e9d7a8; background: #fffaf0; border-radius: 10px; padding: 10px 12px; margin: 4px 0 10px; font-size: 13px; }
+.ai-card.done { border-color: #b9dfc4; background: #f3fbf5; }
+.ai-card.cancel { opacity: .6; }
+.ai-card-h { font-weight: 700; margin-bottom: 6px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.ai-card table { width: 100%; border-collapse: collapse; }
+.ai-card td { padding: 3px 4px; border-bottom: 1px dashed #eadcb8; vertical-align: top; }
+.ai-card td:first-child { color: var(--muted); width: 42%; }
+.ai-card-a { display: flex; gap: 8px; margin-top: 10px; }
+.ai-card-e { color: var(--red); margin-top: 6px; }
+.ai-card-r { margin-top: 6px; }

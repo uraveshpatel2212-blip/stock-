@@ -1,6 +1,8 @@
 // Jalaram AI assistant – Vercel serverless function.
 // The OpenAI key stays on the server (env OPENAI_KEY). Data is read with the signed-in user's
-// Supabase token, so database security (RLS) applies. The assistant is read-only.
+// Supabase token, so database security (RLS) applies.
+// The assistant never writes to the database itself: "propose_*" tools only check the request and
+// return a proposal. The browser shows it as a confirmation card and saves it only after the user taps "Save".
 
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://jzuqtatmamxwzbagblcn.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'sb_publishable_ty439rYLLmUpks7VyqAEEw_LcVj766l';
@@ -134,7 +136,137 @@ const TOOLS = {
   },
 };
 
-const tools = Object.entries(TOOLS).map(([name, t]) => ({ type: 'function', function: { name, description: t.description, parameters: t.parameters } }));
+
+/* ---------------- proposal tools (no writes; the user confirms in the app) ---------------- */
+const todayIN = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
+const isDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
+const UP = v => String(v ?? '').trim().toUpperCase();
+const matName = m => `${m.name} ${Number(m.size_mm)} MM`;
+async function findMaterial(t, q, size) {
+  const all = await db(t, 'v_material_stock?select=id,name,size_mm,category,rate_per_piece,max_capacity,available,active,avg_rate&order=name,size_mm');
+  let list = all.filter(m => matches(`${m.name} ${m.size_mm} mm ${m.size_mm}mm`, q));
+  if (size != null && size !== '') list = list.filter(m => Number(m.size_mm) === Number(size));
+  if (list.length > 1) { const exact = list.filter(m => norm(`${m.name} ${Number(m.size_mm)} mm`) === norm(q) || norm(`${m.name} ${Number(m.size_mm)}mm`) === norm(q)); if (exact.length === 1) list = exact; }
+  if (!list.length) return { error: `"${q}" નામનું કોઈ મટીરીયલ મળ્યું નહીં` };
+  if (list.length > 1) return { error: 'એકથી વધુ મટીરીયલ મળ્યા, કયું?', options: list.slice(0, 15).map(matName) };
+  return { m: list[0] };
+}
+async function findMember(t, q) {
+  const all = await db(t, 'team_members?select=id,name,emp_code,status&order=name');
+  let list = all.filter(x => matches(`${x.name} ${x.emp_code}`, q));
+  if (list.length > 1) { const ex = list.filter(x => norm(x.name) === norm(q) || norm(x.emp_code) === norm(q)); if (ex.length) list = ex; }
+  if (!list.length) return { error: `"${q}" નામનો ટીમ મેમ્બર મળ્યો નહીં` };
+  if (list.length > 1) return { error: 'એકથી વધુ મેમ્બર મળ્યા, કયો?', options: list.map(x => `${x.name} (${x.emp_code})`) };
+  if (list[0].status && list[0].status !== 'Active') return { error: `${list[0].name} Inactive છે` };
+  return { x: list[0] };
+}
+async function findSupplier(t, q) {
+  if (!q) return null;
+  const all = await db(t, 'suppliers?select=id,name&order=name');
+  const list = all.filter(x => matches(x.name, q));
+  return list.length === 1 ? list[0] : (list.find(x => norm(x.name) === norm(q)) || null);
+}
+const PROPOSE = {
+  propose_add_material: {
+    description: 'Prepare a NEW material (one size) for Material Master. Does not save; the user confirms in the app.',
+    parameters: { type: 'object', properties: {
+      name: { type: 'string' }, size_mm: { type: 'number' }, category: { type: 'string' },
+      rate_per_piece: { type: 'number' }, opening_stock: { type: 'integer' }, max_capacity: { type: 'integer' },
+      vendor: { type: 'string', description: 'main vendor name (optional)' } }, required: ['name', 'size_mm'] },
+    run: async (t, a) => {
+      const name = UP(a.name), size = Number(a.size_mm);
+      if (!name || !(size > 0)) return { error: 'નામ અને સાઇઝ (MM) જરૂરી છે' };
+      const all = await db(t, 'materials?select=name,size_mm');
+      if (all.some(m => UP(m.name) === name && Number(m.size_mm) === size)) return { error: `${name} ${size} MM પહેલેથી Material Master માં છે` };
+      const sup = await findSupplier(t, a.vendor);
+      if (a.vendor && !sup) return { error: `"${a.vendor}" નામનો વેપારી Vendors માં નથી` };
+      const rec = { name, size_mm: size, category: a.category ? UP(a.category) : null, rate_per_piece: Number(a.rate_per_piece || 0),
+        opening_stock: Math.max(0, Math.trunc(a.opening_stock || 0)), max_capacity: Math.max(0, Math.trunc(a.max_capacity || 0)), active: true, supplier_id: sup?.id || null };
+      return { type: 'add_material', title: 'નવું મટીરીયલ', data: rec,
+        show: [['Material', name], ['Size', size + ' MM'], ['Category', rec.category || '—'], ['Rate/pc', '₹' + rec.rate_per_piece], ['Opening Stock', rec.opening_stock], ['Max Capacity', rec.max_capacity], ['Vendor', sup?.name || '—']] };
+    },
+  },
+  propose_edit_material: {
+    description: 'Prepare a change to an existing material (rate, max capacity, category, vendor, active, name). Does not save; the user confirms in the app.',
+    parameters: { type: 'object', properties: {
+      material: { type: 'string', description: 'existing material name and size, e.g. "c cut 3mm"' },
+      new_name: { type: 'string' }, rate_per_piece: { type: 'number' }, max_capacity: { type: 'integer' }, category: { type: 'string' },
+      vendor: { type: 'string' }, active: { type: 'boolean' } }, required: ['material'] },
+    run: async (t, a) => {
+      const f = await findMaterial(t, a.material); if (f.error) return f;
+      const m = f.m, ch = {}, show = [['Material', matName(m)]];
+      if (a.new_name) { ch.name = UP(a.new_name); show.push(['Name', `${m.name} → ${ch.name}`]); }
+      if (a.rate_per_piece != null) { ch.rate_per_piece = Number(a.rate_per_piece); show.push(['Rate/pc', `₹${Number(m.rate_per_piece)} → ₹${ch.rate_per_piece}`]); }
+      if (a.max_capacity != null) { ch.max_capacity = Math.max(0, Math.trunc(a.max_capacity)); show.push(['Max Capacity', `${m.max_capacity} → ${ch.max_capacity}`]); }
+      if (a.category) { ch.category = UP(a.category); show.push(['Category', `${m.category || '—'} → ${ch.category}`]); }
+      if (a.active != null) { ch.active = !!a.active; show.push(['Status', ch.active ? 'Active' : 'Inactive']); }
+      if (a.vendor) { const sup = await findSupplier(t, a.vendor); if (!sup) return { error: `"${a.vendor}" નામનો વેપારી Vendors માં નથી` }; ch.supplier_id = sup.id; show.push(['Vendor', sup.name]); }
+      if (!Object.keys(ch).length) return { error: 'શું બદલવું છે એ જણાવો' };
+      return { type: 'edit_material', title: 'મટીરીયલ એડિટ', id: m.id, data: ch, show };
+    },
+  },
+  propose_stock_in: {
+    description: 'Prepare a purchase / stock-in entry. Rate defaults to the material rate. Does not save; the user confirms in the app.',
+    parameters: { type: 'object', properties: {
+      material: { type: 'string' }, qty: { type: 'integer' }, rate: { type: 'number' }, party: { type: 'string', description: 'vendor / party name' },
+      bill_no: { type: 'string' }, date: { type: 'string', description: 'YYYY-MM-DD, default today' }, remarks: { type: 'string' } }, required: ['material', 'qty'] },
+    run: async (t, a) => {
+      const f = await findMaterial(t, a.material); if (f.error) return f;
+      const qty = Math.trunc(a.qty || 0); if (qty <= 0) return { error: 'જથ્થો 0 થી વધુ હોવો જોઈએ' };
+      if (!a.party) return { error: 'કયા વેપારી પાસેથી આવ્યું? (party name) પૂછો' };
+      const sup = await findSupplier(t, a.party);
+      const rate = a.rate != null ? Number(a.rate) : Number(f.m.rate_per_piece || 0), date = isDate(a.date) ? a.date : todayIN();
+      const data = { p_date: date, p_material_id: f.m.id, p_party: sup?.name || UP(a.party), p_bill_no: a.bill_no || null, p_qty: qty, p_rate: rate, p_remarks: a.remarks || null };
+      return { type: 'stock_in', title: 'સ્ટોક-ઇન (ખરીદી)', data,
+        show: [['Date', date.split('-').reverse().join('-')], ['Material', matName(f.m)], ['Pieces', qty], ['Rate', '₹' + rate], ['Amount', '₹' + r2(qty * rate)], ['Party', data.p_party], ['Bill No', a.bill_no || '—'], ['Stock after', (f.m.available + qty) + ' pcs']] };
+    },
+  },
+  propose_issue: {
+    description: 'Prepare a material issue to one team member (one or more materials). Design number is fixed at issue time. Does not save; the user confirms in the app.',
+    parameters: { type: 'object', properties: {
+      member: { type: 'string' }, design_no: { type: 'string' }, date: { type: 'string' }, remarks: { type: 'string' },
+      items: { type: 'array', items: { type: 'object', properties: { material: { type: 'string' }, qty: { type: 'integer' } }, required: ['material', 'qty'] } } },
+      required: ['member', 'items'] },
+    run: async (t, a) => {
+      const mm = await findMember(t, a.member); if (mm.error) return mm;
+      if (!Array.isArray(a.items) || !a.items.length) return { error: 'કયું મટીરીયલ અને કેટલું?' };
+      const items = [], show = [], tot = {};
+      for (const it of a.items) {
+        const f = await findMaterial(t, it.material); if (f.error) return { ...f, item: it.material };
+        const qty = Math.trunc(it.qty || 0); if (qty <= 0) return { error: `${matName(f.m)}: જથ્થો 0 થી વધુ હોવો જોઈએ` };
+        tot[f.m.id] = (tot[f.m.id] || 0) + qty;
+        if (tot[f.m.id] > f.m.available) return { error: `${matName(f.m)}: સ્ટોકમાં ફક્ત ${f.m.available} પીસ છે` };
+        items.push({ material_id: f.m.id, qty }); show.push([matName(f.m), qty + ' pcs (stock ' + f.m.available + ')']);
+      }
+      const date = isDate(a.date) ? a.date : todayIN();
+      return { type: 'issue', title: 'મટીરીયલ Issue', data: { p_date: date, p_member_id: mm.x.id, p_design_no: a.design_no ? UP(a.design_no) : null, p_remarks: a.remarks || null, p_items: items },
+        show: [['Date', date.split('-').reverse().join('-')], ['Team Member', mm.x.name], ['Design No', a.design_no ? UP(a.design_no) : '—'], ...show] };
+    },
+  },
+  propose_return: {
+    description: 'Prepare a material return for one pending issue line of a team member. close=true (default) closes the issue: the rest is counted as used in the product. Does not save; the user confirms in the app.',
+    parameters: { type: 'object', properties: {
+      member: { type: 'string' }, material: { type: 'string' }, issue_no: { type: 'string' },
+      return_qty: { type: 'integer', description: 'pieces coming back, can be 0' }, close: { type: 'boolean', description: 'default true' },
+      date: { type: 'string' }, remarks: { type: 'string' } }, required: ['member', 'return_qty'] },
+    run: async (t, a) => {
+      const mm = await findMember(t, a.member); if (mm.error) return mm;
+      let lines = await db(t, `v_issue_items?select=issue_item_id,issue_no,issue_date,material_name,size_mm,issued,returned,used,pending,design_no&member_id=eq.${mm.x.id}&pending=gt.0&order=issue_date`);
+      if (a.material) lines = lines.filter(l => matches(`${l.material_name} ${l.size_mm} mm ${l.size_mm}mm`, a.material));
+      if (a.issue_no) lines = lines.filter(l => norm(l.issue_no).includes(norm(a.issue_no)));
+      if (!lines.length) return { error: `${mm.x.name} પાસે આ મટીરીયલનું કોઈ બાકી Issue નથી` };
+      if (lines.length > 1) return { error: 'એકથી વધુ બાકી Issue છે, કયું?', options: lines.map(l => `${l.issue_no} · ${l.material_name} ${Number(l.size_mm)} MM · બાકી ${l.pending}`) };
+      const l = lines[0], rq = Math.max(0, Math.trunc(a.return_qty || 0)), close = a.close !== false;
+      if (rq > l.pending) return { error: `${l.issue_no}: ફક્ત ${l.pending} પીસ બાકી છે, ${rq} પાછા ન આવી શકે` };
+      const used = close ? l.pending - rq : 0, date = isDate(a.date) ? a.date : todayIN();
+      return { type: 'return', title: 'મટીરીયલ Return', data: { p_date: date, p_issue_item_id: l.issue_item_id, p_return_qty: rq, p_close: close, p_design_no: null, p_remarks: a.remarks || null },
+        show: [['Date', date.split('-').reverse().join('-')], ['Team Member', mm.x.name], ['Issue', l.issue_no], ['Material', `${l.material_name} ${Number(l.size_mm)} MM`], ['Design', l.design_no || '—'],
+          ['આપ્યું / બાકી', `${l.issued} / ${l.pending}`], ['પાછું આવ્યું', rq + ' pcs'], ['Issue પૂરો', close ? 'હા' : 'ના'], ['પ્રોડક્ટમાં વપરાયું', close ? used + ' pcs' : '—']] };
+    },
+  },
+};
+
+const tools = Object.entries({ ...TOOLS, ...PROPOSE }).map(([name, t]) => ({ type: 'function', function: { name, description: t.description, parameters: t.parameters } }));
 
 function systemPrompt() {
   const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
@@ -146,7 +278,9 @@ Rules:
 - Stock % colours: 0–25 RED, 25–50 ORANGE, 50–75 YELLOW, 75–100 GREEN.
 - Pending with member = issued − used − returned. Available stock = opening + purchase − issued + returned − other out.
 - Material Return can close an issue line: returned pieces go back to stock and the rest is counted as used in the product (auto consumption).
-- You are read-only. You cannot add, edit or delete entries. If asked, explain which page in the menu to use (Material Master, Material In-Stock, Material Out-Stock, Team Members, Material Issue, Material Return, Consumption Entry, Member Account, Design-wise Usage, Reports & Export, Material History).
+- You can PREPARE these entries with the propose_* tools: add material, edit material, stock-in (purchase), material issue, material return. They never save by themselves: the app shows each one as a confirmation card and the user taps "✅ હા, સેવ કરો". After a successful propose_* call, say in one short line that the entry is ready below for checking and saving; do not claim it is saved.
+- Ask for missing required details (e.g. party name for stock-in, quantity) instead of guessing. If a tool returns options, ask which one.
+- You cannot delete anything and cannot do Material Out-Stock, Team Members or Vendors changes; for those tell the user which menu page to use.
 - If a name is ambiguous, list the options and ask.
 - Only talk about this business software and its data.`;
 }
@@ -176,20 +310,28 @@ module.exports = async (req, res) => {
     if (!history.length) return res.status(400).json({ error: 'Empty message' });
 
     const messages = [{ role: 'system', content: systemPrompt() }, ...history];
-    for (let round = 0; round < 5; round++) {
+    const actions = [];
+    for (let round = 0; round < 6; round++) {
       const msg = await openai(messages);
-      if (!msg.tool_calls || !msg.tool_calls.length) return res.status(200).json({ reply: msg.content || '' });
+      if (!msg.tool_calls || !msg.tool_calls.length) return res.status(200).json({ reply: msg.content || '', actions });
       messages.push(msg);
       for (const call of msg.tool_calls) {
         let out;
         try {
-          const tool = TOOLS[call.function.name];
-          out = tool ? await tool.run(token, JSON.parse(call.function.arguments || '{}')) : { error: 'Unknown tool' };
+          const name = call.function.name, args = JSON.parse(call.function.arguments || '{}');
+          if (PROPOSE[name]) {
+            const p = await PROPOSE[name].run(token, args);
+            if (p.error || actions.length >= 10) out = p.error ? p : { error: 'એક વખતે વધુમાં વધુ 10 એન્ટ્રી' };
+            else { actions.push(p); out = { ready_for_user_confirmation: true, summary: p.show }; }
+          } else {
+            const tool = TOOLS[name];
+            out = tool ? await tool.run(token, args) : { error: 'Unknown tool' };
+          }
         } catch (e) { out = { error: e.message }; }
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(out).slice(0, 60000) });
       }
     }
-    return res.status(200).json({ reply: 'Sorry, I could not finish that. Please ask in a simpler way.' });
+    return res.status(200).json({ reply: actions.length ? 'નીચે એન્ટ્રી ચકાસીને સેવ કરો.' : 'Sorry, I could not finish that. Please ask in a simpler way.', actions });
   } catch (e) {
     console.error(e);
     return res.status(500).json({ error: e.message });

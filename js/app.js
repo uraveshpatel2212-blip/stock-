@@ -1312,12 +1312,49 @@ function mdLite(t) {
 }
 function aiRender() {
   const box = $('#aiMsgs');
-  box.innerHTML = (AI.msgs.length ? '' : `<div class="ai-msg bot"><p>નમસ્તે ${esc(S.me?.full_name || '')} 🙏<br>હું તમારા સ્ટોક, ટીમ, ડિઝાઇન અને રિપોર્ટ વિશે જવાબ આપી શકું છું.</p></div>
+  box.innerHTML = (AI.msgs.length ? '' : `<div class="ai-msg bot"><p>નમસ્તે ${esc(S.me?.full_name || '')} 🙏<br>હું તમારા સ્ટોક, ટીમ, ડિઝાઇન અને રિપોર્ટ વિશે જવાબ આપી શકું છું, અને નવું મટીરીયલ, એડિટ, સ્ટોક-ઇન, Issue અને Return ની એન્ટ્રી તૈયાર કરી શકું છું. દરેક એન્ટ્રી તમે "હા, સેવ કરો" દબાવો પછી જ સેવ થશે.</p></div>
       <div class="ai-chips">${AI_SUGGEST.map(q => `<button type="button" class="ai-chip">${esc(q)}</button>`).join('')}</div>`)
-    + AI.msgs.map(m => `<div class="ai-msg ${m.role === 'user' ? 'me' : 'bot'}">${m.role === 'user' ? `<p>${esc(m.content)}</p>` : mdLite(m.content)}</div>`).join('')
+    + AI.msgs.map((m, mi) => `<div class="ai-msg ${m.role === 'user' ? 'me' : 'bot'}">${m.role === 'user' ? `<p>${esc(m.content)}</p>` : mdLite(m.content)}</div>`
+      + (m.actions || []).map((a, ai) => aiCard(a, mi, ai)).join('')).join('')
     + (AI.busy ? '<div class="ai-msg bot"><p class="ai-typing"><span></span><span></span><span></span></p></div>' : '');
   $$('.ai-chip', box).forEach(b => b.onclick = () => aiAsk(b.textContent));
+  $$('[data-aisave]', box).forEach(b => b.onclick = () => aiSave(b, ...b.dataset.aisave.split(',').map(Number)));
+  $$('[data-aicancel]', box).forEach(b => b.onclick = () => { const [mi, ai] = b.dataset.aicancel.split(',').map(Number); AI.msgs[mi].actions[ai].state = 'cancel'; aiRender(); });
   box.scrollTop = box.scrollHeight;
+}
+function aiCard(a, mi, ai) {
+  const st = a.state || 'new';
+  return `<div class="ai-card ${st}"><div class="ai-card-h">📝 ${esc(a.title)}${st === 'done' ? ' <span class="pill on">✅ સેવ થયું</span>' : st === 'cancel' ? ' <span class="pill off">રદ</span>' : ''}</div>
+    <table>${a.show.map(([k, v]) => `<tr><td>${esc(k)}</td><td><b>${esc(String(v))}</b></td></tr>`).join('')}</table>
+    ${st === 'done' && a.result ? `<div class="ai-card-r">Entry No: <b>${esc(a.result)}</b></div>` : ''}
+    ${st === 'err' ? `<div class="ai-card-e">⚠️ ${esc(a.err)}</div>` : ''}
+    ${st === 'new' || st === 'err' ? `<div class="ai-card-a"><button type="button" class="btn small primary" data-aisave="${mi},${ai}">✅ હા, સેવ કરો</button><button type="button" class="btn small" data-aicancel="${mi},${ai}">✖ રદ કરો</button></div>` : ''}</div>`;
+}
+/* the confirmed entry is saved from the browser with the user's own login, through the same database rules as the pages */
+async function aiExec(a) {
+  switch (a.type) {
+    case 'add_material': {
+      if (a.data.category && !(S.categories || []).some(c => c.name === a.data.category)) { try { await q(sb.from('categories').insert({ name: a.data.category })); } catch (e) {} }
+      await q(sb.from('materials').insert(a.data)); return a.data.name + ' ' + a.data.size_mm + ' MM';
+    }
+    case 'edit_material': await q(sb.from('materials').update(a.data).eq('id', a.id)); return 'Updated';
+    case 'stock_in': return rpc('add_purchase', a.data);
+    case 'issue': return rpc('create_issue', a.data);
+    case 'return': return rpc('settle_issue_line', a.data);
+    default: throw new Error('Unknown entry type');
+  }
+}
+async function aiSave(btn, mi, ai) {
+  const a = AI.msgs[mi]?.actions?.[ai]; if (!a || a.state === 'done' || a.saving) return;
+  a.saving = true; btn.disabled = true; btn.textContent = 'સેવ થાય છે…';
+  try {
+    const no = await aiExec(a);
+    a.state = 'done'; a.result = no;
+    AI.msgs.push({ role: 'assistant', content: `✅ ${a.title} સેવ થયું${no && no !== 'Updated' ? ' – ' + no : ''}.` });
+    toast(`${a.title} સેવ થયું`, 'ok');
+    try { await loadMasters(); route(); } catch (e) {}
+  } catch (e) { a.state = 'err'; a.err = errMsg(e); }
+  a.saving = false; aiRender();
 }
 async function aiAsk(text) {
   text = String(text || '').trim(); if (!text || AI.busy) return;
@@ -1325,9 +1362,9 @@ async function aiAsk(text) {
   try {
     const { data } = await sb.auth.getSession();
     const r = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (data.session?.access_token || '') },
-      body: JSON.stringify({ messages: AI.msgs.slice(-12) }) });
+      body: JSON.stringify({ messages: AI.msgs.slice(-12).map(m => ({ role: m.role, content: m.content + (m.actions ? '\n[entries shown for confirmation: ' + m.actions.map(a => a.title + ' – ' + (a.state === 'done' ? 'SAVED ' + (a.result || '') : a.state === 'cancel' ? 'CANCELLED' : 'NOT SAVED YET')).join('; ') + ']' : '') })) }) });
     const j = await r.json().catch(() => ({}));
-    AI.msgs.push({ role: 'assistant', content: r.ok ? (j.reply || '…') : '⚠️ ' + (j.error || `Error ${r.status}`) });
+    AI.msgs.push({ role: 'assistant', content: r.ok ? (j.reply || '…') : '⚠️ ' + (j.error || `Error ${r.status}`), actions: r.ok && Array.isArray(j.actions) && j.actions.length ? j.actions : undefined });
   } catch (e) { AI.msgs.push({ role: 'assistant', content: '⚠️ ' + e.message }); }
   AI.busy = false; aiRender();
 }
