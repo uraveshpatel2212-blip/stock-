@@ -26,7 +26,7 @@ module.exports = async (req, res) => {
     const alerts = (Array.isArray(b.alerts) ? b.alerts : []).slice(0, 25)
       .map(a => ({ key: clip(a.key, 80), type: clip(a.cat, 30), title: clip(a.title, 160), detail: clip(a.detail, 300) }));
     const stats = JSON.parse(clip(JSON.stringify(b.stats || {}), 4000) || '{}');
-    const nTips = Math.min(10, Math.max(3, Number(b.tips_per_day) || 5));
+    const nTips = Number(b.tips_per_day) === 0 ? 0 : Math.min(10, Math.max(3, Number(b.tips_per_day) || 5)); // 0 = tips switched off
     const past = (Array.isArray(b.past_tips) ? b.past_tips : []).slice(0, 60).map(t => clip(t, 100));
     const today = new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 
@@ -37,7 +37,7 @@ Write in simple Gujarati (Gujarati script), short and practical, like an experie
 Menu pages in the software: Dashboard, Material Master, Vendors, WhatsApp Order, Material In-Stock, Material Out-Stock, Material History, Team Members, Material Issue, Material Return, Member Account, Material Used Ledger, Design-wise Usage, Reports & Export, Business Advisor, and the AI chat (bottom right) which can answer questions and prepare entries (add material, edit material, stock-in, issue, return) that the user confirms.
 Today is ${today}.
 Return ONLY JSON: {"summary": string (2-3 sentences: the most important thing to do today), "advice": {"<alert key>": string (1-2 sentences: what to do about that alert)}, "tips": [{"title": string (max 8 words), "text": string (2-3 sentences)}] }.
-Give advice only for the alert keys provided. Give exactly ${nTips} tips. Tips must be based on the given data and alerts where possible: better use of this software and its AI, saving money on stock, controlling karigar material, cleaner data, faster daily work, simple growth ideas for a jewellery workshop. Do not repeat these earlier tips: ${JSON.stringify(past)}. Never invent numbers that are not in the data.`;
+Give advice only for the alert keys provided. ${nTips ? `Give exactly ${nTips} tips.` : 'Return "tips": [] (tips are switched off).'} Tips must be based on the given data and alerts where possible: better use of this software and its AI, saving money on stock, controlling karigar material, cleaner data, faster daily work, simple growth ideas for a jewellery workshop. Do not repeat these earlier tips: ${JSON.stringify(past)}. Never invent numbers that are not in the data.`;
     const user = JSON.stringify({ stats, alerts });
 
     const r = await fetch('https://api.openai.com/v1/chat/completions', {

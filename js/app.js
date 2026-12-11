@@ -398,8 +398,8 @@ PAGES.dashboard = async (el) => {
   advisorCompute().then(async r => {
     const box = $('#advBoxTxt'); if (!box) return;
     const red = r.alerts.filter(a => a.sev === 'red').length;
-    let tips = 0; try { const d = await q(sb.from('advisor_daily').select('tips').eq('day', today())); tips = d[0]?.tips?.length || 0; } catch (e) {}
-    box.innerHTML = `આજે <b>${r.alerts.length}</b> ચેતવણી${red ? ` (<span class="red-t">${red} તાત્કાલિક</span>)` : ''} · ${tips ? `<b>${tips}</b> ટિપ્સ` : 'આજની નવી ટિપ્સ'}`;
+    let tips = 0; if (ADVISOR_TIPS_ON) try { const d = await q(sb.from('advisor_daily').select('tips').eq('day', today())); tips = d[0]?.tips?.length || 0; } catch (e) {}
+    box.innerHTML = `આજે <b>${r.alerts.length}</b> ચેતવણી${red ? ` (<span class="red-t">${red} તાત્કાલિક</span>)` : ''}${ADVISOR_TIPS_ON ? ' · ' + (tips ? `<b>${tips}</b> ટિપ્સ` : 'આજની નવી ટિપ્સ') : ' · AI સલાહ'}`;
     $('#advBox').classList.toggle('has-red', red > 0);
   }).catch(() => { const b = $('#advBoxTxt'); if (b) b.textContent = 'ખોલીને જુઓ'; });
   liveRefresh(() => PAGES.dashboard(el));
@@ -1074,7 +1074,7 @@ async function advisorDaily(res, force = false) {
   const past = await q(sb.from('advisor_daily').select('tips').lt('day', day).order('day', { ascending: false }).limit(10));
   const { data } = await sb.auth.getSession();
   const r = await fetch('/api/advisor', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (data.session?.access_token || '') },
-    body: JSON.stringify({ alerts: res.alerts.slice(0, 25).map(a => ({ key: a.key, cat: a.cat, title: a.title, detail: a.detail })), stats: res.stats, tips_per_day: res.settings.tips_per_day,
+    body: JSON.stringify({ alerts: res.alerts.slice(0, 25).map(a => ({ key: a.key, cat: a.cat, title: a.title, detail: a.detail })), stats: res.stats, tips_per_day: ADVISOR_TIPS_ON ? res.settings.tips_per_day : 0,
       past_tips: past.flatMap(p => (p.tips || []).map(t => t.title)) }) });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'AI error ' + r.status);
@@ -1082,6 +1082,7 @@ async function advisorDaily(res, force = false) {
   await q(sb.from('advisor_daily').upsert(row));
   return row;
 }
+const ADVISOR_TIPS_ON = false; // daily tips switched off for now – turn on again when the software goes live in the company
 const SEV_LABEL = { red: '🔴 તાત્કાલિક', orange: '🟠 ધ્યાન આપો', blue: '🔵 વિચારો', grey: '⚪ ડેટા સુધારો' };
 PAGES.advisor = async (el) => {
   el.innerHTML = '<div class="panel empty">ડેટા તપાસું છું…</div>';
@@ -1094,14 +1095,14 @@ PAGES.advisor = async (el) => {
     <select id="advCat" style="max-width:220px"><option value="">બધી (${res.alerts.length})</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
     ${res.hidden ? `<p class="sub">${res.hidden} ચેતવણી "થઈ ગયું / અવગણો" કરેલી હોવાથી છુપાવેલી છે.</p>` : ''}
     <div id="advList"></div></div>
-  <div class="panel"><div class="panel-head"><h3>💡 આજની ટિપ્સ</h3></div><div id="advTips"><p class="muted">તૈયાર થાય છે…</p></div></div>
+  ${ADVISOR_TIPS_ON ? '<div class="panel"><div class="panel-head"><h3>💡 આજની ટિપ્સ</h3></div><div id="advTips"><p class="muted">તૈયાર થાય છે…</p></div></div>' : ''}
   <details class="panel adv-set"><summary><b>⚙️ સેટિંગ</b> <span class="muted">– ક્યારે ચેતવણી આપવી</span></summary>
     <form id="advSet" class="form-grid" style="margin-top:12px">
       <label>નોન-મૂવિંગ ગણવા (દિવસ)<input type="number" name="non_moving_days" min="7" max="365" value="${S0.non_moving_days}"></label>
       <label>Issue ખુલ્લો રહે તો ચેતવણી (દિવસ)<input type="number" name="issue_open_days" min="3" max="180" value="${S0.issue_open_days}"></label>
       <label>કારીગર નિષ્ક્રિય ગણવા (દિવસ)<input type="number" name="idle_member_days" min="7" max="365" value="${S0.idle_member_days}"></label>
       <label>આટલા દિવસમાં ખૂટે તો ચેતવણી<input type="number" name="runout_days" min="3" max="90" value="${S0.runout_days}"></label>
-      <label>રોજની ટિપ્સ (3–10)<input type="number" name="tips_per_day" min="3" max="10" value="${S0.tips_per_day}"></label>
+      ${ADVISOR_TIPS_ON ? `<label>રોજની ટિપ્સ (3–10)<input type="number" name="tips_per_day" min="3" max="10" value="${S0.tips_per_day}"></label>` : ''}
       <label>&nbsp;<button class="btn primary" type="submit">Save સેટિંગ</button></label>
     </form></details>`;
   let daily = null;
@@ -1121,13 +1122,13 @@ PAGES.advisor = async (el) => {
   };
   const drawAI = () => {
     $('#advAIBody').innerHTML = daily?.summary ? `<p class="adv-summary">${esc(daily.summary)}</p>` : '<p class="muted">—</p>';
-    $('#advTips').innerHTML = daily?.tips?.length ? `<ol class="adv-tips">${daily.tips.map(t => `<li><b>${esc(t.title)}</b><br>${esc(t.text)}</li>`).join('')}</ol>` : '<p class="muted">—</p>';
+    if ($('#advTips')) $('#advTips').innerHTML = daily?.tips?.length ? `<ol class="adv-tips">${daily.tips.map(t => `<li><b>${esc(t.title)}</b><br>${esc(t.text)}</li>`).join('')}</ol>` : '<p class="muted">—</p>';
     drawList();
   };
   const loadAI = async force => {
     $('#advAIBody').innerHTML = '<p class="muted">AI સલાહ તૈયાર થાય છે… (10–20 સેકન્ડ)</p>';
     try { daily = await advisorDaily(res, force); drawAI(); }
-    catch (e) { $('#advAIBody').innerHTML = `<p class="ai-card-e">⚠️ AI સલાહ ન બની: ${esc(errMsg(e))}</p>`; $('#advTips').innerHTML = '<p class="muted">—</p>'; }
+    catch (e) { $('#advAIBody').innerHTML = `<p class="ai-card-e">⚠️ AI સલાહ ન બની: ${esc(errMsg(e))}</p>`; if ($('#advTips')) $('#advTips').innerHTML = '<p class="muted">—</p>'; }
   };
   $('#advCat').onchange = drawList; drawList();
   $('#advRegen').onclick = () => busy($('#advRegen'), () => loadAI(true));
