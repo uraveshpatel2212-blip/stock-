@@ -169,13 +169,20 @@ function bindExport(root, id, getter) {
 
 /* ---------------------------- shared data ---------------------------- */
 async function loadMasters() {
-  const [mats, mems, des, sups] = await Promise.all([
+  const [mats, mems, des, sups, cats] = await Promise.all([
     fetchAll('materials', b => b.order('name').order('size_mm')),
     fetchAll('team_members', b => b.order('name')),
     fetchAll('designs', b => b.order('design_no')),
     fetchAll('suppliers', b => b.order('name')),
+    fetchAll('categories', b => b.order('id')),
   ]);
-  S.materials = mats; S.members = mems; S.designs = des; S.suppliers = sups;
+  S.materials = mats; S.members = mems; S.designs = des; S.suppliers = sups; S.categories = cats;
+}
+function categoryOptions(selected = '') {
+  const names = [...S.categories.map(c => c.name)];
+  S.materials.forEach(m => { if (m.category && !names.includes(m.category)) names.push(m.category); });
+  return `<option value="">— Category પસંદ કરો —</option>` + names.map(x => `<option ${x === selected ? 'selected' : ''}>${esc(x)}</option>`).join('')
+    + `<option value="__new" class="opt-new">+ CATEGORY</option>`;
 }
 const matById = id => S.materials.find(m => m.id === Number(id));
 const supById = id => S.suppliers.find(x => x.id === Number(id));
@@ -401,7 +408,7 @@ PAGES.materials = async (el) => {
       <div class="form-grid">
         <label>Material Name *<input name="name" required placeholder="Brass Ball" list="matNames"></label>
         <label>Size (MM) *<input name="size_mm" type="number" step="0.01" min="0" required placeholder="1"></label>
-        <label>Category<input name="category" placeholder="Ball / Chain / Stone"></label>
+        <label>Category<select name="category" id="matCat">${categoryOptions()}</select></label>
         <label>Rate per Piece (₹)<input name="rate_per_piece" type="number" step="0.0001" min="0" value="0"></label>
         <label>Opening Stock (Pieces)<input name="opening_stock" type="number" min="0" step="1" value="0"></label>
         <label>Maximum Stock Capacity *<input name="max_capacity" type="number" min="0" step="1" required value="0"></label>
@@ -440,12 +447,29 @@ PAGES.materials = async (el) => {
     }));
   };
   $('#matSearch').oninput = draw; draw();
-  ['name', 'category'].forEach(f => { const i = $('#matForm').elements[f]; i.classList.add('caps'); i.addEventListener('input', () => { const p = i.selectionStart; i.value = i.value.toUpperCase(); i.setSelectionRange(p, p); }); });
+  const catSel = $('#matCat');
+  catSel.addEventListener('change', () => {
+    if (catSel.value !== '__new') return;
+    catSel.value = '';
+    openModal(`<h3>+ CATEGORY</h3><form id="catForm"><label>Category નું નામ<input name="cname" required maxlength="40" class="caps" placeholder="દા.ત. STONE" autocomplete="off"></label>
+      <div class="form-actions"><button class="btn primary" type="submit">Save</button><button class="btn" type="button" data-close>Cancel</button></div></form>`);
+    const inp = $('#catForm').elements.cname; inp.focus();
+    inp.addEventListener('input', () => { const p = inp.selectionStart; inp.value = inp.value.toUpperCase(); inp.setSelectionRange(p, p); });
+    $('#catForm').onsubmit = ev => { ev.preventDefault(); busy(ev.submitter, async () => {
+      const name = inp.value.trim().toUpperCase(); if (!name) return;
+      if (!S.categories.some(c => c.name === name)) await q(sb.from('categories').insert({ name }));
+      S.categories = await fetchAll('categories', b => b.order('id'));
+      if (!S.categories.some(c => c.name === name)) S.categories.push({ name });
+      catSel.innerHTML = categoryOptions(name); catSel.value = name;
+      closeModal(); toast('Category added: ' + name, 'ok');
+    }); };
+  });
+  ['name'].forEach(f => { const i = $('#matForm').elements[f]; i.classList.add('caps'); i.addEventListener('input', () => { const p = i.selectionStart; i.value = i.value.toUpperCase(); i.setSelectionRange(p, p); }); });
   bindExport(el, 'mat', () => ({ title: 'Material Master', cols, rows }));
   $('#matReset').onclick = () => { $('#matForm').elements.id.value = ''; $('#matFormTitle').textContent = 'Add Material'; };
   $('#matForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(e.target);
-    const rec = { name: (d.name || '').trim().toUpperCase(), size_mm: n(d.size_mm), category: d.category ? d.category.trim().toUpperCase() : null, rate_per_piece: n(d.rate_per_piece),
+    const rec = { name: (d.name || '').trim().toUpperCase(), size_mm: n(d.size_mm), category: d.category && d.category !== '__new' ? d.category.trim().toUpperCase() : null, rate_per_piece: n(d.rate_per_piece),
       opening_stock: Math.trunc(n(d.opening_stock)), max_capacity: Math.trunc(n(d.max_capacity)), active: d.active === 'true',
       supplier_id: d.supplier_id ? Number(d.supplier_id) : null };
     if (d.id) await q(sb.from('materials').update(rec).eq('id', d.id)); else await q(sb.from('materials').insert(rec));
