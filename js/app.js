@@ -251,8 +251,9 @@ function enhanceSelect(sel) {
   inp.addEventListener('focus', () => { inp.select(); render(''); });
   inp.addEventListener('input', () => render(inp.value));
   inp.addEventListener('keydown', e => {
-    if (e.key === 'ArrowDown') { e.preventDefault(); if (list.classList.contains('hidden')) render(''); else move(1); }
-    else if (e.key === 'ArrowUp') { e.preventDefault(); move(-1); }
+    const closed = list.classList.contains('hidden');
+    if (e.key === 'ArrowDown' && (!closed || e.altKey)) { e.preventDefault(); if (closed) render(''); else move(1); }
+    else if (e.key === 'ArrowUp' && !closed) { e.preventDefault(); move(-1); }
     else if (e.key === 'Enter') { if (!list.classList.contains('hidden')) { e.preventDefault(); pick(active); } }
     else if (e.key === 'Escape') { list.classList.add('hidden'); showSelected(); }
   });
@@ -1719,4 +1720,56 @@ sb.auth.onAuthStateChange((event, session) => {
   if (uid === lastUser && event === 'SIGNED_IN') return;
   lastUser = uid;
   setTimeout(() => onSession(session), 0);
+});
+
+/* =====================================================================
+   KEYBOARD: arrow keys move between boxes (◀ ▶ previous/next, ▲ ▼ box above/below)
+   – inside text: ◀ ▶ move the cursor and jump to the next box only at the start/end of the text
+   – an open material list keeps ▲ ▼ for choosing; Alt+▼ opens a list
+   ===================================================================== */
+const NAV_SEL = 'input:not([type=hidden]):not([type=file]):not(.combo-native), select:not(.combo-native), textarea, button[type=submit]';
+function navFields(from) {
+  const scope = from.closest('#modal') || from.closest('#aiPanel') || from.closest('#view') || document.body;
+  return [...scope.querySelectorAll(NAV_SEL)].filter(x => !x.disabled && !x.readOnly && x.offsetParent !== null && x.getClientRects().length);
+}
+function navGo(el, dir) {
+  const all = navFields(el), i = all.indexOf(el); if (i < 0) return false;
+  let t = null;
+  if (dir === 'next') t = all[i + 1];
+  else if (dir === 'prev') t = all[i - 1];
+  else {
+    const r = el.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+    let best = Infinity;
+    all.forEach(x => {
+      if (x === el) return;
+      const q = x.getBoundingClientRect(), dy = (q.top + q.height / 2) - cy;
+      if (dir === 'down' ? dy <= r.height / 3 : dy >= -r.height / 3) return;
+      const dx = Math.abs(q.left + q.width / 2 - cx), score = Math.abs(dy) * 1 + dx * 2.5;
+      if (score < best) { best = score; t = x; }
+    });
+  }
+  if (!t) return false;
+  t.focus({ preventScroll: false }); t.scrollIntoView({ block: 'nearest' });
+  if (t.select && /^(text|number|search|tel|email|)$/.test(t.type || '') && t.tagName !== 'SELECT') { try { t.select(); } catch (e) {} }
+  return true;
+}
+document.addEventListener('keydown', e => {
+  if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (!['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) return;
+  const el = e.target;
+  if (!el || !el.matches || !el.matches(NAV_SEL) || el.id === 'aiInput') return;
+  if (e.altKey) return;                                   // Alt+▼ = open a select list
+  const tag = el.tagName, type = (el.type || '').toLowerCase();
+  if (tag === 'TEXTAREA' && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) return;
+  if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    const textLike = (tag === 'INPUT' && /^(text|search|tel|email|password|url)$/.test(type)) || tag === 'TEXTAREA';
+    if (textLike) {
+      const len = el.value.length, a = el.selectionStart, b = el.selectionEnd;
+      const all = a === 0 && b === len && len > 0;                // whole text selected: arrow jumps
+      if (!all && (e.key === 'ArrowLeft' ? a > 0 || b > 0 : a < len || b < len)) return;
+    }
+    if (navGo(el, e.key === 'ArrowLeft' ? 'prev' : 'next')) e.preventDefault();
+    return;
+  }
+  if (navGo(el, e.key === 'ArrowUp' ? 'up' : 'down')) e.preventDefault();
 });
