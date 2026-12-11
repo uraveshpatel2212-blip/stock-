@@ -847,7 +847,7 @@ PAGES.return = async (el, arg) => {
         <td class="num"><input type="number" class="rq" min="0" max="${l.pending}" step="1" placeholder="0" style="width:100px"></td>
         <td><label class="inline"><input type="checkbox" class="rc" checked> હા</label></td>
         <td class="num ru">${fmt(l.pending)}</td><td class="num rp"></td>
-        <td><input class="rd" list="designList" value="${esc(l.design_no || '')}" placeholder="(optional)" style="width:110px"></td></tr>`).join('')}
+        <td><b class="design-fixed" title="Issue વખતે નક્કી થયેલો – બદલી શકાય નહીં">${esc(l.design_no || '—')}</b></td></tr>`).join('')}
       </tbody></table></div>${designDatalist()}` : '<div class="empty">આ કારીગર પાસે કોઈ material બાકી નથી.</div>';
     $$('.rq, .rc', f).forEach(i => i.addEventListener('input', recalc));
     $$('.rc', f).forEach(i => i.addEventListener('change', recalc));
@@ -860,14 +860,14 @@ PAGES.return = async (el, arg) => {
     const d = formData(f);
     const ent = $$('tr[data-line]', f).map(tr => {
       const l = lines.find(x => x.issue_item_id === Number(tr.dataset.line));
-      return { l, qty: Math.trunc(n($('.rq', tr).value)), close: $('.rc', tr).checked, design: $('.rd', tr).value.trim() };
+      return { l, qty: Math.trunc(n($('.rq', tr).value)), close: $('.rc', tr).checked };
     }).filter(x => x.qty > 0 || x.close);
     if (!ent.length) throw new Error('ઓછામાં ઓછી એક લાઇનમાં પાછું આવેલું નાખો અથવા "Issue પૂરો કરો" ✓ કરો');
     const bad = ent.find(x => x.qty > x.l.pending); if (bad) throw new Error(`${bad.l.issue_no}: પાછું ${bad.qty} છે, પણ બાકી ફક્ત ${bad.l.pending} છે`);
     const closing = ent.filter(x => x.close);
     if (closing.length && !confirm(`${closing.length} Issue લાઇન પૂરી થશે. બાકીનું "પ્રોડક્ટમાં વપરાયું" ગણાશે. આગળ વધવું છે?`)) return;
     const nos = [];
-    for (const x of ent) nos.push(await rpc('settle_issue_line', { p_date: d.date, p_issue_item_id: x.l.issue_item_id, p_return_qty: x.qty, p_close: x.close, p_design_no: x.design || null, p_remarks: d.remarks || null }));
+    for (const x of ent) nos.push(await rpc('settle_issue_line', { p_date: d.date, p_issue_item_id: x.l.issue_item_id, p_return_qty: x.qty, p_close: x.close, p_design_no: null, p_remarks: d.remarks || null }));
     toast(`Saved: ${nos.filter(v => v !== 'CLOSED').join(', ') || 'Issue પૂરો'}`, 'ok'); route();
   }); };
   const cols = [{ k: 'txn_no', l: 'Txn ID' }, { k: 'return_date', l: 'Return Date', f: 'date' }, { k: 'member_name', l: 'Team Member' }, { k: 'emp_code', l: 'Emp ID' },

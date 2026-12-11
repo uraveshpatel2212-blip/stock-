@@ -261,3 +261,4 @@ label.inline input { width: auto; }
 .used-box .v { font-size: 24px; font-weight: 700; color: var(--gold); font-variant-numeric: tabular-nums; }
 .used-box .s { font-size: 13px; font-weight: 600; }
 @media (max-width: 600px) { .used-box .v { font-size: 19px; } }
+.design-fixed { display: inline-block; padding: 4px 10px; background: #f3ead6; border-radius: 6px; color: #5a4310; white-space: nowrap; }
