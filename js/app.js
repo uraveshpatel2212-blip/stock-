@@ -268,6 +268,7 @@ function enhanceAll(root) {
 const NAV = [
   ['Main'],
   ['dashboard', '◧', 'Dashboard'],
+  ['advisor', '📊', 'Business Advisor (સલાહકાર)'],
   ['Stock'],
   ['materials', '◈', 'Material Master'],
   ['vendors', '🏪', 'Vendors (વેપારી)'],
@@ -351,6 +352,7 @@ PAGES.dashboard = async (el) => {
   const mS = monthStart(), yS = today().slice(0, 4) + '-01-01';
   const usedM = cons.filter(c => c.cons_date >= mS), usedY = cons.filter(c => c.cons_date >= yS);
   el.innerHTML = `
+  <a class="adv-box" href="#/advisor" id="advBox"><span>📊 <b>બિઝનેસ સલાહકાર</b></span><span id="advBoxTxt" class="muted">ચેતવણી તપાસું છું…</span><b class="go">ખોલો ›</b></a>
   <a class="used-box" href="#/usage" title="Open material-wise ledger">
     <div class="ub-head">📒 વપરાયેલું મટીરીયલ <span>(Material Used in Products)</span><b>Ledger જુઓ ›</b></div>
     <div class="ub-grid">
@@ -393,6 +395,13 @@ PAGES.dashboard = async (el) => {
     ${table([{ k: 'name', l: 'Team Member' }, { k: 'emp', l: 'Emp ID' }, { k: 'issued', l: 'Issued', f: 'num', total: 1 }, { k: 'used', l: 'Used', f: 'num', total: 1 }, { k: 'returned', l: 'Returned', f: 'num', total: 1 }, { k: 'pending', l: 'Pending', f: 'num', total: 1 }], mems, { empty: 'No material issued to team yet' })}
   </div>`;
   $$('.ind', el).forEach(d => d.onclick = () => location.hash = '#/history/' + d.dataset.mat);
+  advisorCompute().then(async r => {
+    const box = $('#advBoxTxt'); if (!box) return;
+    const red = r.alerts.filter(a => a.sev === 'red').length;
+    let tips = 0; try { const d = await q(sb.from('advisor_daily').select('tips').eq('day', today())); tips = d[0]?.tips?.length || 0; } catch (e) {}
+    box.innerHTML = `આજે <b>${r.alerts.length}</b> ચેતવણી${red ? ` (<span class="red-t">${red} તાત્કાલિક</span>)` : ''} · ${tips ? `<b>${tips}</b> ટિપ્સ` : 'આજની નવી ટિપ્સ'}`;
+    $('#advBox').classList.toggle('has-red', red > 0);
+  }).catch(() => { const b = $('#advBoxTxt'); if (b) b.textContent = 'ખોલીને જુઓ'; });
   liveRefresh(() => PAGES.dashboard(el));
 };
 
@@ -978,6 +987,157 @@ function designAggregate(cons, returnsByItem) {
 const designCols = [{ k: 'design_no', l: 'Design Number' }, { k: 'design_name', l: 'Design Name' }, { k: 'material_name', l: 'Material Name' }, { k: 'size_mm', l: 'Material Size', f: 'size' },
   { k: 'issued', l: 'Total Issued Qty', f: 'num', total: 1 }, { k: 'used', l: 'Actual Used Qty', f: 'num', total: 1 }, { k: 'returned', l: 'Returned Qty', f: 'num', total: 1 },
   { k: 'cost', l: 'Total Material Cost', f: 'money', total: 1 }, { k: 'member_name', l: 'Team Member' }, { k: 'branch', l: 'Branch / Unit' }];
+
+/* =====================================================================
+   BUSINESS ADVISOR – alerts found from the data (free, exact) + AI advice and daily tips
+   ===================================================================== */
+const daysAgo = d => d ? Math.floor((Date.parse(today()) - Date.parse(String(d).slice(0, 10))) / 864e5) : null;
+async function advisorCompute() {
+  const [set, stock, ledger, items, members, purch, cons, dis] = await Promise.all([
+    q(sb.from('advisor_settings').select('*').eq('id', 1)).then(r => r[0] || {}),
+    fetchAll('v_material_stock', b => b.order('name').order('size_mm')),
+    fetchAll('v_stock_ledger', b => b.order('txn_date'), 'material_id,txn_date,txn_type,qty_out,qty_used'),
+    fetchAll('v_issue_items', b => b.order('issue_date'), 'issue_item_id,issue_no,issue_date,member_id,member_name,material_id,material_name,size_mm,issued,used,returned,pending,design_no'),
+    fetchAll('team_members', b => b.order('name')),
+    fetchAll('purchases', b => b.order('purchase_date').order('created_at'), 'material_id,purchase_date,rate,qty'),
+    fetchAll('v_consumptions', b => b.gte('cons_date', new Date(Date.now() - 90 * 864e5).toISOString().slice(0, 10)), 'member_id,member_name,material_id,material_name,size_mm,design_no,qty,line_issued,issue_item_id'),
+    fetchAll('advisor_dismissed'),
+  ]);
+  const S0 = { non_moving_days: 60, issue_open_days: 15, idle_member_days: 30, runout_days: 15, tips_per_day: 5, ...set };
+  const mats = (await fetchAll('materials', b => b, 'id,created_at,supplier_id'));
+  const created = Object.fromEntries(mats.map(m => [m.id, m.created_at])), supOf = Object.fromEntries(mats.map(m => [m.id, m.supplier_id]));
+  const active = stock.filter(s => s.active), A = [];
+  const lbl = s => `${s.name} ${size(s.size_mm)}`;
+  // last outward movement & 30-day issue qty per material
+  const lastOut = {}, issued30 = {}, since30 = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  ledger.forEach(l => { if (n(l.qty_out) > 0) { lastOut[l.material_id] = l.txn_date; if (l.txn_type === 'ISSUE' && l.txn_date >= since30) issued30[l.material_id] = (issued30[l.material_id] || 0) + n(l.qty_out); } });
+  active.forEach(s => {
+    const val = n(s.available) * n(s.avg_rate);
+    // 1. non-moving
+    const ref = lastOut[s.id] || created[s.id], d = daysAgo(ref);
+    if (n(s.available) > 0 && d !== null && d >= S0.non_moving_days)
+      A.push({ key: `nonmove:${s.id}`, cat: 'નોન-મૂવિંગ માલ', sev: 'orange', title: `${lbl(s)} – ${d} દિવસથી વપરાયું નથી`, detail: `${fmt(s.available)} પીસ પડ્યા છે, આશરે ${money(val)} ફસાયેલા છે.${lastOut[s.id] ? ' છેલ્લે ' + dmy(lastOut[s.id]) + ' ના રોજ બહાર ગયું.' : ' બન્યા પછી એક વાર પણ Issue નથી થયું.'}`, link: '#/history/' + s.id, value: val });
+    // 2. overstock
+    if (s.stock_pct !== null && n(s.stock_pct) > 100)
+      A.push({ key: `over:${s.id}`, cat: 'વધારાનો સ્ટોક', sev: 'blue', title: `${lbl(s)} – Max કરતાં વધારે (${s.stock_pct}%)`, detail: `સ્ટોક ${fmt(s.available)} પીસ, Max Capacity ${fmt(s.max_capacity)}. વધારાના ${fmt(n(s.available) - n(s.max_capacity))} પીસમાં ${money((n(s.available) - n(s.max_capacity)) * n(s.avg_rate))} રોકાયેલા છે.`, link: '#/materials', value: (n(s.available) - n(s.max_capacity)) * n(s.avg_rate) });
+    // 3. running out soon
+    const perDay = (issued30[s.id] || 0) / 30;
+    if (perDay > 0) {
+      const left = Math.floor(n(s.available) / perDay);
+      if (left <= S0.runout_days) A.push({ key: `runout:${s.id}:${today().slice(0, 7)}`, cat: 'જલ્દી ખૂટશે', sev: 'red', title: `${lbl(s)} – આશરે ${left} દિવસમાં ખૂટી જશે`, detail: `છેલ્લા 30 દિવસમાં રોજ સરેરાશ ${fmt(Math.round(perDay))} પીસ Issue થયા. સ્ટોક ${fmt(s.available)} પીસ બાકી.${supOf[s.id] ? '' : ' આ મટીરીયલમાં Main Vendor સેટ નથી.'}`, link: '#/order', value: 0 });
+    }
+  });
+  // 4. purchase rate up
+  const byMatP = {};
+  purch.forEach(p => (byMatP[p.material_id] ||= []).push(p));
+  Object.entries(byMatP).forEach(([id, list]) => {
+    if (list.length < 2) return;
+    const last = list[list.length - 1], prev = list.slice(0, -1), prevAvg = sum(prev, x => n(x.qty) * n(x.rate)) / Math.max(1, sum(prev, 'qty'));
+    if (prevAvg > 0 && n(last.rate) > prevAvg * 1.05) { const s = stock.find(x => x.id === Number(id)); if (s) A.push({ key: `rate:${id}:${last.purchase_date}`, cat: 'ભાવ વધ્યો', sev: 'orange', title: `${lbl(s)} – ખરીદ ભાવ ${Math.round((n(last.rate) / prevAvg - 1) * 100)}% વધ્યો`, detail: `છેલ્લી ખરીદી (${dmy(last.purchase_date)}) ₹${n(last.rate)} માં, પહેલાંનો સરેરાશ ભાવ ₹${prevAvg.toFixed(4).replace(/\.?0+$/, '')}.`, link: '#/stock-in', value: 0 }); }
+  });
+  // 5. issues open too long
+  items.filter(i => n(i.pending) > 0 && daysAgo(i.issue_date) >= S0.issue_open_days).forEach(i => {
+    const s = stock.find(x => x.id === i.material_id);
+    A.push({ key: `open:${i.issue_item_id}`, cat: 'લાંબા સમયથી બાકી', sev: 'red', title: `${i.member_name} – ${i.issue_no} ${daysAgo(i.issue_date)} દિવસથી ખુલ્લો`, detail: `${i.material_name} ${size(i.size_mm)}: ${fmt(i.pending)} પીસ બાકી (આશરે ${money(n(i.pending) * n(s?.avg_rate))}). Design ${i.design_no || '—'}.`, link: '#/return/' + i.member_id, value: n(i.pending) * n(s?.avg_rate) });
+  });
+  // 6. idle members
+  const lastIssue = {}; items.forEach(i => lastIssue[i.member_id] = i.issue_date);
+  members.filter(m => (m.status || 'Active') === 'Active').forEach(m => {
+    const d = daysAgo(lastIssue[m.id] || m.joining_date || m.created_at);
+    if (d !== null && d >= S0.idle_member_days) A.push({ key: `idle:${m.id}`, cat: 'નિષ્ક્રિય કારીગર', sev: 'blue', title: `${m.name} – ${d} દિવસથી કોઈ માલ Issue નથી થયો`, detail: lastIssue[m.id] ? `છેલ્લો Issue ${dmy(lastIssue[m.id])}.` : 'હજી એક પણ Issue નથી થયો.', link: '#/team', value: 0 });
+  });
+  // 7. unusual usage: member's used % for a material vs other members (last 90 days, closed lines)
+  const um = {};
+  cons.forEach(c => { const k = c.material_id; const x = (um[k] ||= {}); const y = (x[c.member_id] ||= { name: c.member_name, mat: `${c.material_name} ${size(c.size_mm)}`, used: 0, issued: 0, seen: new Set() }); y.used += n(c.qty); if (!y.seen.has(c.issue_item_id)) { y.seen.add(c.issue_item_id); y.issued += n(c.line_issued); } });
+  Object.entries(um).forEach(([mid, byMem]) => {
+    const list = Object.entries(byMem).filter(([, y]) => y.issued > 0); if (list.length < 2) return;
+    const avg = sum(list, ([, y]) => y.used) / sum(list, ([, y]) => y.issued) * 100;
+    list.forEach(([memId, y]) => { const pct = y.used / y.issued * 100; if (pct > avg + 15) A.push({ key: `usage:${mid}:${memId}:${today().slice(0, 7)}`, cat: 'અસામાન્ય વપરાશ', sev: 'orange', title: `${y.name} – ${y.mat} માં વપરાશ વધારે (${Math.round(pct)}%)`, detail: `બીજા કારીગરોનો સરેરાશ વપરાશ ${Math.round(avg)}% છે. છેલ્લા 90 દિવસ: આપ્યા ${fmt(y.issued)}, વપરાયા ${fmt(y.used)}. બગાડ કે ખોટી Return એન્ટ્રી ચકાસો.`, link: '#/accounts/' + memId, value: 0 }); });
+  });
+  // 8. incomplete master data
+  const dq = [['rate', 'ભાવ (Rate) 0 છે', s => !n(s.rate_per_piece) && !n(s.avg_rate)], ['max', 'Max Capacity 0 છે (રંગ indicator નહીં ચાલે)', s => !n(s.max_capacity)], ['vendor', 'Main Vendor સેટ નથી (WhatsApp Order નહીં થાય)', s => !supOf[s.id]], ['cat', 'Category સેટ નથી', s => !s.category]];
+  dq.forEach(([k, t, f]) => { const bad = active.filter(f); if (bad.length) A.push({ key: `data:${k}:${bad.length}`, cat: 'અધૂરો ડેટા', sev: 'grey', title: `${bad.length} મટીરીયલમાં ${t}`, detail: bad.slice(0, 8).map(lbl).join(', ') + (bad.length > 8 ? ` અને બીજા ${bad.length - 8}` : ''), link: '#/materials', value: 0 }); });
+  // dismissed
+  const td = today(), hide = new Set(dis.filter(d => d.until_date >= td).map(d => d.key));
+  const shown = A.filter(a => !hide.has(a.key));
+  const ORDER = { red: 0, orange: 1, blue: 2, grey: 3 };
+  shown.sort((a, b) => ORDER[a.sev] - ORDER[b.sev] || b.value - a.value);
+  const stats = { materials: active.length, stock_value_rs: Math.round(sum(active, s => n(s.available) * n(s.avg_rate))), with_team_value_rs: Math.round(sum(stock, s => n(s.with_team) * n(s.avg_rate))),
+    team_members_active: members.filter(m => (m.status || 'Active') === 'Active').length, open_issue_lines: items.filter(i => n(i.pending) > 0).length,
+    purchases_total: purch.length, used_last_90_days_pcs: sum(cons, 'qty'), red_low_stock: active.filter(s => s.stock_pct !== null && s.stock_pct < 25).length,
+    settings: { non_moving_days: S0.non_moving_days, issue_open_days: S0.issue_open_days } };
+  return { alerts: shown, hidden: A.length - shown.length, settings: S0, stats };
+}
+async function advisorDaily(res, force = false) {
+  const day = today();
+  if (!force) { const r = await q(sb.from('advisor_daily').select('*').eq('day', day)); if (r.length) return r[0]; }
+  const past = await q(sb.from('advisor_daily').select('tips').lt('day', day).order('day', { ascending: false }).limit(10));
+  const { data } = await sb.auth.getSession();
+  const r = await fetch('/api/advisor', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + (data.session?.access_token || '') },
+    body: JSON.stringify({ alerts: res.alerts.slice(0, 25).map(a => ({ key: a.key, cat: a.cat, title: a.title, detail: a.detail })), stats: res.stats, tips_per_day: res.settings.tips_per_day,
+      past_tips: past.flatMap(p => (p.tips || []).map(t => t.title)) }) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'AI error ' + r.status);
+  const row = { day, summary: j.summary || '', advice: j.advice || {}, tips: j.tips || [] };
+  await q(sb.from('advisor_daily').upsert(row));
+  return row;
+}
+const SEV_LABEL = { red: '🔴 તાત્કાલિક', orange: '🟠 ધ્યાન આપો', blue: '🔵 વિચારો', grey: '⚪ ડેટા સુધારો' };
+PAGES.advisor = async (el) => {
+  el.innerHTML = '<div class="panel empty">ડેટા તપાસું છું…</div>';
+  const res = await advisorCompute();
+  const S0 = res.settings, cats = [...new Set(res.alerts.map(a => a.cat))];
+  el.innerHTML = `
+  <div class="panel adv-ai" id="advAI"><div class="panel-head"><h3>🤖 આજની AI સલાહ – ${dmy(today())}</h3><button class="btn small" id="advRegen" title="ફરીથી બનાવો">↻ નવી બનાવો</button></div><div id="advAIBody"><p class="muted">AI સલાહ તૈયાર થાય છે…</p></div></div>
+  <div class="stats adv-stats">${['red', 'orange', 'blue', 'grey'].map(s => `<div class="stat adv-${s}"><div class="k">${SEV_LABEL[s]}</div><div class="v">${res.alerts.filter(a => a.sev === s).length}</div></div>`).join('')}</div>
+  <div class="panel"><div class="panel-head"><h3>⚠️ ડેટા પરથી મળેલી ચેતવણીઓ (${res.alerts.length})</h3>
+    <select id="advCat" style="max-width:220px"><option value="">બધી (${res.alerts.length})</option>${cats.map(c => `<option>${esc(c)}</option>`).join('')}</select></div>
+    ${res.hidden ? `<p class="sub">${res.hidden} ચેતવણી "થઈ ગયું / અવગણો" કરેલી હોવાથી છુપાવેલી છે.</p>` : ''}
+    <div id="advList"></div></div>
+  <div class="panel"><div class="panel-head"><h3>💡 આજની ટિપ્સ</h3></div><div id="advTips"><p class="muted">તૈયાર થાય છે…</p></div></div>
+  <details class="panel adv-set"><summary><b>⚙️ સેટિંગ</b> <span class="muted">– ક્યારે ચેતવણી આપવી</span></summary>
+    <form id="advSet" class="form-grid" style="margin-top:12px">
+      <label>નોન-મૂવિંગ ગણવા (દિવસ)<input type="number" name="non_moving_days" min="7" max="365" value="${S0.non_moving_days}"></label>
+      <label>Issue ખુલ્લો રહે તો ચેતવણી (દિવસ)<input type="number" name="issue_open_days" min="3" max="180" value="${S0.issue_open_days}"></label>
+      <label>કારીગર નિષ્ક્રિય ગણવા (દિવસ)<input type="number" name="idle_member_days" min="7" max="365" value="${S0.idle_member_days}"></label>
+      <label>આટલા દિવસમાં ખૂટે તો ચેતવણી<input type="number" name="runout_days" min="3" max="90" value="${S0.runout_days}"></label>
+      <label>રોજની ટિપ્સ (3–10)<input type="number" name="tips_per_day" min="3" max="10" value="${S0.tips_per_day}"></label>
+      <label>&nbsp;<button class="btn primary" type="submit">Save સેટિંગ</button></label>
+    </form></details>`;
+  let daily = null;
+  const drawList = () => {
+    const c = $('#advCat').value, list = res.alerts.filter(a => !c || a.cat === c);
+    $('#advList').innerHTML = list.length ? list.map(a => `<div class="adv-item adv-${a.sev}">
+      <div class="adv-top"><span class="adv-cat">${esc(a.cat)}</span><b>${esc(a.title)}</b></div>
+      <div class="adv-detail">${esc(a.detail)}</div>
+      ${daily?.advice?.[a.key] ? `<div class="adv-tip">🤖 ${esc(daily.advice[a.key])}</div>` : ''}
+      <div class="adv-actions"><a class="btn small" href="${a.link}">ખોલો ›</a><button class="btn small" data-dis="${esc(a.key)}" data-st="done">✔ થઈ ગયું</button><button class="btn small" data-dis="${esc(a.key)}" data-st="ignore">અવગણો (30 દિવસ)</button></div></div>`).join('')
+      : '<div class="empty">👍 અત્યારે કોઈ ચેતવણી નથી</div>';
+    $$('[data-dis]', el).forEach(b => b.onclick = () => busy(b, async () => {
+      const until = new Date(Date.now() + (b.dataset.st === 'done' ? 7 : 30) * 864e5).toISOString().slice(0, 10);
+      await q(sb.from('advisor_dismissed').upsert({ key: b.dataset.dis, status: b.dataset.st, until_date: until }));
+      res.alerts = res.alerts.filter(a => a.key !== b.dataset.dis); res.hidden++; drawList(); toast('સેવ થયું', 'ok');
+    }));
+  };
+  const drawAI = () => {
+    $('#advAIBody').innerHTML = daily?.summary ? `<p class="adv-summary">${esc(daily.summary)}</p>` : '<p class="muted">—</p>';
+    $('#advTips').innerHTML = daily?.tips?.length ? `<ol class="adv-tips">${daily.tips.map(t => `<li><b>${esc(t.title)}</b><br>${esc(t.text)}</li>`).join('')}</ol>` : '<p class="muted">—</p>';
+    drawList();
+  };
+  const loadAI = async force => {
+    $('#advAIBody').innerHTML = '<p class="muted">AI સલાહ તૈયાર થાય છે… (10–20 સેકન્ડ)</p>';
+    try { daily = await advisorDaily(res, force); drawAI(); }
+    catch (e) { $('#advAIBody').innerHTML = `<p class="ai-card-e">⚠️ AI સલાહ ન બની: ${esc(errMsg(e))}</p>`; $('#advTips').innerHTML = '<p class="muted">—</p>'; }
+  };
+  $('#advCat').onchange = drawList; drawList();
+  $('#advRegen').onclick = () => busy($('#advRegen'), () => loadAI(true));
+  $('#advSet').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
+    const d = formData(e.target), rec = {}; Object.entries(d).forEach(([k, v]) => rec[k] = Math.trunc(n(v)));
+    rec.updated_at = new Date().toISOString();
+    await q(sb.from('advisor_settings').update(rec).eq('id', 1)); toast('સેટિંગ સેવ થયું', 'ok'); route();
+  }); };
+  loadAI(false);
+};
 
 /* =====================================================================
    MATERIAL USED LEDGER  (used = issued − returned, recorded when a Return closes the issue)

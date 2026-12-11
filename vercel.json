@@ -25,6 +25,9 @@
     },
     "api/transcribe.js": {
       "maxDuration": 30
+    },
+    "api/advisor.js": {
+      "maxDuration": 60
     }
   }
 }
