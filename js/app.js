@@ -440,11 +440,12 @@ PAGES.materials = async (el) => {
     }));
   };
   $('#matSearch').oninput = draw; draw();
+  ['name', 'category'].forEach(f => { const i = $('#matForm').elements[f]; i.classList.add('caps'); i.addEventListener('input', () => { const p = i.selectionStart; i.value = i.value.toUpperCase(); i.setSelectionRange(p, p); }); });
   bindExport(el, 'mat', () => ({ title: 'Material Master', cols, rows }));
   $('#matReset').onclick = () => { $('#matForm').elements.id.value = ''; $('#matFormTitle').textContent = 'Add Material'; };
   $('#matForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(e.target);
-    const rec = { name: d.name, size_mm: n(d.size_mm), category: d.category || null, rate_per_piece: n(d.rate_per_piece),
+    const rec = { name: (d.name || '').trim().toUpperCase(), size_mm: n(d.size_mm), category: d.category ? d.category.trim().toUpperCase() : null, rate_per_piece: n(d.rate_per_piece),
       opening_stock: Math.trunc(n(d.opening_stock)), max_capacity: Math.trunc(n(d.max_capacity)), active: d.active === 'true',
       supplier_id: d.supplier_id ? Number(d.supplier_id) : null };
     if (d.id) await q(sb.from('materials').update(rec).eq('id', d.id)); else await q(sb.from('materials').insert(rec));
