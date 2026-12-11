@@ -4,6 +4,8 @@
 // The assistant never writes to the database itself: "propose_*" tools only check the request and
 // return a proposal. The browser shows it as a confirmation card and saves it only after the user taps "Save".
 
+// sizes are text: "1", "1.5", "2X3"
+const SZ = v => { let t = String(v ?? '').toUpperCase().replace(/[×*]/g, 'X').replace(/\s|MM/g, '').replace(/^0+(?=\d)/, ''); if (/^\d+\.\d+$/.test(t)) t = t.replace(/0+$/, '').replace(/\.$/, ''); return t; };
 const SUPABASE_URL = process.env.SUPABASE_URL || 'https://jzuqtatmamxwzbagblcn.supabase.co';
 const SUPABASE_KEY = process.env.SUPABASE_KEY || 'sb_publishable_ty439rYLLmUpks7VyqAEEw_LcVj766l';
 const MODEL = process.env.OPENAI_MODEL || 'gpt-4o-mini';
@@ -45,7 +47,7 @@ const TOOLS = {
       const col = p => p == null ? 'NO MAX CAPACITY' : p < 25 ? 'RED' : p < 50 ? 'ORANGE' : p < 75 ? 'YELLOW' : 'GREEN';
       const list = rows.filter(r => matches(`${r.name} ${r.size_mm} mm`, a.search))
         .filter(r => !a.only_low || (r.stock_pct != null && r.stock_pct < 25))
-        .map(r => ({ material: r.name, size_mm: Number(r.size_mm), available: r.available, with_team: r.with_team,
+        .map(r => ({ material: r.name, size_mm: SZ(r.size_mm), available: r.available, with_team: r.with_team,
           opening: r.opening_stock, purchased: r.purchased, issued: r.issued, used: r.consumed, returned: r.returned, other_out: r.other_out,
           max_capacity: r.max_capacity, stock_pct: r.stock_pct, colour: col(r.stock_pct), avg_rate: Number(r.avg_rate),
           stock_value_rs: r2(r.available * r.avg_rate), team_value_rs: r2(r.with_team * r.avg_rate) }));
@@ -62,7 +64,7 @@ const TOOLS = {
       rows.forEach(r => {
         const m = by[r.member_id] ||= { member: r.member_name, emp_id: r.emp_code, branch: r.branch, issued: 0, used: 0, returned: 0, pending: 0, materials: [] };
         m.issued += r.issued; m.used += r.used; m.returned += r.returned; m.pending += r.pending;
-        m.materials.push({ material: r.material_name, size_mm: Number(r.size_mm), issued: r.issued, used: r.used, returned: r.returned, pending: r.pending });
+        m.materials.push({ material: r.material_name, size_mm: SZ(r.size_mm), issued: r.issued, used: r.used, returned: r.returned, pending: r.pending });
       });
       return { members: Object.values(by) };
     },
@@ -86,7 +88,7 @@ const TOOLS = {
         const d = g[r.design_no] ||= { design_no: r.design_no, design_name: r.design_name, total_pieces: 0, total_cost_rs: 0, lines: {} };
         d.total_pieces += r.qty; d.total_cost_rs += Number(r.cost);
         const k = `${r.material_name}|${r.size_mm}|${r.member_name}`;
-        const l = d.lines[k] ||= { material: r.material_name, size_mm: Number(r.size_mm), member: r.member_name, branch: r.branch, pieces: 0, cost_rs: 0 };
+        const l = d.lines[k] ||= { material: r.material_name, size_mm: SZ(r.size_mm), member: r.member_name, branch: r.branch, pieces: 0, cost_rs: 0 };
         l.pieces += r.qty; l.cost_rs = r2(l.cost_rs + Number(r.cost));
       });
       return { designs: Object.values(g).map(d => ({ ...d, total_cost_rs: r2(d.total_cost_rs), lines: Object.values(d.lines) })) };
@@ -118,7 +120,7 @@ const TOOLS = {
     parameters: { type: 'object', properties: { party: { type: 'string' }, material: { type: 'string' }, from: { type: 'string' }, to: { type: 'string' } } },
     run: async (t, a) => {
       const rows = (await db(t, `purchases?select=txn_no,purchase_date,party_name,bill_no,qty,rate,materials(name,size_mm)${dateFilter('purchase_date', a.from, a.to)}&order=purchase_date.desc`))
-        .map(p => ({ txn_no: p.txn_no, date: p.purchase_date, party: p.party_name, bill: p.bill_no, material: p.materials?.name, size_mm: Number(p.materials?.size_mm), pieces: p.qty, rate: Number(p.rate), amount_rs: r2(p.qty * p.rate) }))
+        .map(p => ({ txn_no: p.txn_no, date: p.purchase_date, party: p.party_name, bill: p.bill_no, material: p.materials?.name, size_mm: SZ(p.materials?.size_mm), pieces: p.qty, rate: Number(p.rate), amount_rs: r2(p.qty * p.rate) }))
         .filter(p => matches(p.party, a.party) && matches(`${p.material} ${p.size_mm} mm`, a.material));
       return { count: rows.length, total_pieces: rows.reduce((s, r) => s + r.pieces, 0), total_amount_rs: r2(rows.reduce((s, r) => s + r.amount_rs, 0)), purchases: rows.slice(0, MAX_ROWS) };
     },
@@ -129,9 +131,9 @@ const TOOLS = {
     run: async (t, a) => {
       const mats = (await db(t, 'materials?select=id,name,size_mm')).filter(m => matches(`${m.name} ${m.size_mm} mm`, a.material));
       if (!mats.length) return { error: 'No material matches that name' };
-      if (mats.length > 1) return { note: 'More than one material matches; ask which one', options: mats.map(m => `${m.name} ${Number(m.size_mm)} MM`) };
+      if (mats.length > 1) return { note: 'More than one material matches; ask which one', options: mats.map(m => `${m.name} ${SZ(m.size_mm)} MM`) };
       const rows = await db(t, `v_stock_ledger?select=txn_date,txn_no,txn_type,party,member,design_no,qty_in,qty_out,qty_used,balance,created_by&material_id=eq.${mats[0].id}&order=txn_date,created_at`);
-      return { material: `${mats[0].name} ${Number(mats[0].size_mm)} MM`, entries: rows.slice(-MAX_ROWS) };
+      return { material: `${mats[0].name} ${SZ(mats[0].size_mm)} MM`, entries: rows.slice(-MAX_ROWS) };
     },
   },
 };
@@ -141,12 +143,12 @@ const TOOLS = {
 const todayIN = () => new Date(Date.now() + 5.5 * 3600e3).toISOString().slice(0, 10);
 const isDate = d => /^\d{4}-\d{2}-\d{2}$/.test(d || '');
 const UP = v => String(v ?? '').trim().toUpperCase();
-const matName = m => `${m.name} ${Number(m.size_mm)} MM`;
+const matName = m => `${m.name} ${SZ(m.size_mm)} MM`;
 async function findMaterial(t, q, size) {
   const all = await db(t, 'v_material_stock?select=id,name,size_mm,category,rate_per_piece,max_capacity,available,active,avg_rate&order=name,size_mm');
   let list = all.filter(m => matches(`${m.name} ${m.size_mm} mm ${m.size_mm}mm`, q));
-  if (size != null && size !== '') list = list.filter(m => Number(m.size_mm) === Number(size));
-  if (list.length > 1) { const exact = list.filter(m => norm(`${m.name} ${Number(m.size_mm)} mm`) === norm(q) || norm(`${m.name} ${Number(m.size_mm)}mm`) === norm(q)); if (exact.length === 1) list = exact; }
+  if (size != null && size !== '') list = list.filter(m => SZ(m.size_mm) === SZ(size));
+  if (list.length > 1) { const exact = list.filter(m => norm(`${m.name} ${SZ(m.size_mm)} mm`) === norm(q) || norm(`${m.name} ${SZ(m.size_mm)}mm`) === norm(q)); if (exact.length === 1) list = exact; }
   if (!list.length) return { error: `"${q}" નામનું કોઈ મટીરીયલ મળ્યું નહીં` };
   if (list.length > 1) return { error: 'એકથી વધુ મટીરીયલ મળ્યા, કયું?', options: list.slice(0, 15).map(matName) };
   return { m: list[0] };
@@ -170,14 +172,14 @@ const PROPOSE = {
   propose_add_material: {
     description: 'Prepare a NEW material (one size) for Material Master. Does not save; the user confirms in the app.',
     parameters: { type: 'object', properties: {
-      name: { type: 'string' }, size_mm: { type: 'number' }, category: { type: 'string' },
+      name: { type: 'string' }, size_mm: { type: 'string', description: 'size as text, e.g. "2", "1.5", "2X3"' }, category: { type: 'string' },
       rate_per_piece: { type: 'number' }, opening_stock: { type: 'integer' }, max_capacity: { type: 'integer' },
       vendor: { type: 'string', description: 'main vendor name (optional)' } }, required: ['name', 'size_mm'] },
     run: async (t, a) => {
-      const name = UP(a.name), size = Number(a.size_mm);
-      if (!name || !(size > 0)) return { error: 'નામ અને સાઇઝ (MM) જરૂરી છે' };
+      const name = UP(a.name), size = SZ(a.size_mm);
+      if (!name || !size) return { error: 'નામ અને સાઇઝ (MM) જરૂરી છે' };
       const all = await db(t, 'materials?select=name,size_mm');
-      if (all.some(m => UP(m.name) === name && Number(m.size_mm) === size)) return { error: `${name} ${size} MM પહેલેથી Material Master માં છે` };
+      if (all.some(m => UP(m.name) === name && SZ(m.size_mm) === size)) return { error: `${name} ${size} MM પહેલેથી Material Master માં છે` };
       const sup = await findSupplier(t, a.vendor);
       if (a.vendor && !sup) return { error: `"${a.vendor}" નામનો વેપારી Vendors માં નથી` };
       const rec = { name, size_mm: size, category: a.category ? UP(a.category) : null, rate_per_piece: Number(a.rate_per_piece || 0),
@@ -255,12 +257,12 @@ const PROPOSE = {
       if (a.material) lines = lines.filter(l => matches(`${l.material_name} ${l.size_mm} mm ${l.size_mm}mm`, a.material));
       if (a.issue_no) lines = lines.filter(l => norm(l.issue_no).includes(norm(a.issue_no)));
       if (!lines.length) return { error: `${mm.x.name} પાસે આ મટીરીયલનું કોઈ બાકી Issue નથી` };
-      if (lines.length > 1) return { error: 'એકથી વધુ બાકી Issue છે, કયું?', options: lines.map(l => `${l.issue_no} · ${l.material_name} ${Number(l.size_mm)} MM · બાકી ${l.pending}`) };
+      if (lines.length > 1) return { error: 'એકથી વધુ બાકી Issue છે, કયું?', options: lines.map(l => `${l.issue_no} · ${l.material_name} ${SZ(l.size_mm)} MM · બાકી ${l.pending}`) };
       const l = lines[0], rq = Math.max(0, Math.trunc(a.return_qty || 0)), close = a.close !== false;
       if (rq > l.pending) return { error: `${l.issue_no}: ફક્ત ${l.pending} પીસ બાકી છે, ${rq} પાછા ન આવી શકે` };
       const used = close ? l.pending - rq : 0, date = isDate(a.date) ? a.date : todayIN();
       return { type: 'return', title: 'મટીરીયલ Return', data: { p_date: date, p_issue_item_id: l.issue_item_id, p_return_qty: rq, p_close: close, p_design_no: null, p_remarks: a.remarks || null },
-        show: [['Date', date.split('-').reverse().join('-')], ['Team Member', mm.x.name], ['Issue', l.issue_no], ['Material', `${l.material_name} ${Number(l.size_mm)} MM`], ['Design', l.design_no || '—'],
+        show: [['Date', date.split('-').reverse().join('-')], ['Team Member', mm.x.name], ['Issue', l.issue_no], ['Material', `${l.material_name} ${SZ(l.size_mm)} MM`], ['Design', l.design_no || '—'],
           ['આપ્યું / બાકી', `${l.issued} / ${l.pending}`], ['પાછું આવ્યું', rq + ' pcs'], ['Issue પૂરો', close ? 'હા' : 'ના'], ['પ્રોડક્ટમાં વપરાયું', close ? used + ' pcs' : '—']] };
     },
   },

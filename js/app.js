@@ -19,7 +19,11 @@ const today = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getT
 const monthStart = () => today().slice(0, 8) + '01';
 const dmy = s => s ? s.slice(0, 10).split('-').reverse().join('-') : '';
 const dt = s => s ? new Date(s).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : '';
-const size = v => `${n(v)} MM`;
+const normSize = v => { let s = String(v ?? '').toUpperCase().replace(/[×*]/g, 'X').replace(/\s|MM/g, '').replace(/^0+(?=\d)/, ''); if (/^\d+\.\d+$/.test(s)) s = s.replace(/0+$/, '').replace(/\.$/, ''); return s; };
+const size = v => { const s = normSize(v); return s ? `${s} MM` : ''; };
+/* natural order for sizes: 1, 1.5, 2, 2X3, 2X5, 3X6, 10 */
+const sizeKey = v => String(normSize(v)).split('X').map(x => (Number(x) || 0).toFixed(3).padStart(12, '0')).join('X');
+const cmpSize = (a, b) => sizeKey(a).localeCompare(sizeKey(b));
 const matLabel = m => `${m.name} – ${size(m.size_mm)}`;
 const sum = (arr, k) => arr.reduce((a, r) => a + n(typeof k === 'function' ? k(r) : r[k]), 0);
 
@@ -97,7 +101,7 @@ function plain(c, r) {
   switch (c.f) {
     case 'num': case 'money': return n(v);
     case 'date': return dmy(v);
-    case 'size': return n(v);
+    case 'size': { const z = normSize(v); return /^\d+(\.\d+)?$/.test(z) ? Number(z) : z; }
     case 'dt': return dt(v);
     default: return typeof c.f === 'function' ? (v ?? '') : (v ?? '');
   }
@@ -176,6 +180,8 @@ async function loadMasters() {
     fetchAll('suppliers', b => b.order('name')),
     fetchAll('categories', b => b.order('id')),
   ]);
+  mats.sort((a, b) => a.name.localeCompare(b.name) || cmpSize(a.size_mm, b.size_mm));
+  mats.sort((a, b) => a.name.localeCompare(b.name) || cmpSize(a.size_mm, b.size_mm));
   S.materials = mats; S.members = mems; S.designs = des; S.suppliers = sups; S.categories = cats;
 }
 function categoryOptions(selected = '') {
@@ -410,13 +416,13 @@ PAGES.dashboard = async (el) => {
    ===================================================================== */
 PAGES.materials = async (el) => {
   await loadMasters();
-  const stock = await fetchAll('v_material_stock', b => b.order('name').order('size_mm'));
+  const stock = (await fetchAll('v_material_stock', b => b.order('name').order('size_mm'))).sort((a, b) => a.name.localeCompare(b.name) || cmpSize(a.size_mm, b.size_mm));
   el.innerHTML = `
   <div class="panel"><h3 id="matFormTitle">Add Material</h3><p class="sub">Each MM size is a separate stock item. Maximum Stock Capacity drives the colour indicator.</p>
     <form id="matForm"><input type="hidden" name="id">
       <div class="form-grid">
         <label>Material Name *<input name="name" required placeholder="Brass Ball" list="matNames"></label>
-        <label>Size (MM) *<input name="size_mm" type="number" step="0.01" min="0" required placeholder="1"></label>
+        <label>Size (MM) *<input name="size_mm" required maxlength="20" placeholder="1 / 1.5 / 2X3" autocomplete="off" class="caps" title="નંબર (1, 1.5) અથવા 2X3 જેવી સાઇઝ"></label>
         <label>Category<select name="category" id="matCat">${categoryOptions()}</select></label>
         <label>Rate per Piece (₹)<input name="rate_per_piece" type="number" step="0.0001" min="0" value="0"></label>
         <label>Opening Stock (Pieces)<input name="opening_stock" type="number" min="0" step="1" value="0"></label>
@@ -478,7 +484,7 @@ PAGES.materials = async (el) => {
   $('#matReset').onclick = () => { $('#matForm').elements.id.value = ''; $('#matFormTitle').textContent = 'Add Material'; };
   $('#matForm').onsubmit = e => { e.preventDefault(); busy(e.submitter, async () => {
     const d = formData(e.target);
-    const rec = { name: (d.name || '').trim().toUpperCase(), size_mm: n(d.size_mm), category: d.category && d.category !== '__new' ? d.category.trim().toUpperCase() : null, rate_per_piece: n(d.rate_per_piece),
+    const rec = { name: (d.name || '').trim().toUpperCase(), size_mm: normSize(d.size_mm), category: d.category && d.category !== '__new' ? d.category.trim().toUpperCase() : null, rate_per_piece: n(d.rate_per_piece),
       opening_stock: Math.trunc(n(d.opening_stock)), max_capacity: Math.trunc(n(d.max_capacity)), active: d.active === 'true',
       supplier_id: d.supplier_id ? Number(d.supplier_id) : null };
     if (d.id) await q(sb.from('materials').update(rec).eq('id', d.id)); else await q(sb.from('materials').insert(rec));
@@ -580,7 +586,7 @@ PAGES.order = async (el) => {
   };
 
   const buildMessage = (sup, items, orderNo) => {
-    const lines = items.map((it, i) => `${i + 1}. ${it.material} – ${n(it.size_mm)} MM – ${fmt(it.qty)} નંગ`).join('\n');
+    const lines = items.map((it, i) => `${i + 1}. ${it.material} – ${size(it.size_mm)} – ${fmt(it.qty)} નંગ`).join('\n');
     return `નમસ્તે ${sup.contact_person || sup.name} 🙏\n\n*${CFG.companyName}* તરફથી ઓર્ડર:\n\n${lines}\n\nકૃપા કરીને માલ ક્યારે મળશે તે જણાવશો.\nધન્યવાદ 🙏\n\nOrder No: ${orderNo} · તારીખ: ${dmy(today())}`;
   };
 
@@ -603,7 +609,7 @@ PAGES.order = async (el) => {
     const win = window.open('', '_blank');                  // open now so the browser does not block it
     btn.disabled = true;
     try {
-      const its = items.map(s => ({ material_id: s.id, material: s.name, size_mm: n(s.size_mm), qty: state[s.id].qty }));
+      const its = items.map(s => ({ material_id: s.id, material: s.name, size_mm: normSize(s.size_mm), qty: state[s.id].qty }));
       const [row] = await q(sb.from('purchase_orders').insert({ supplier_id: sup.id, supplier_name: sup.name, whatsapp: sup.whatsapp, items: its, message: '-' }).select());
       const msg = buildMessage(sup, its, row.order_no);
       await q(sb.from('purchase_orders').update({ message: msg }).eq('id', row.id)).catch(() => {});
@@ -617,7 +623,7 @@ PAGES.order = async (el) => {
   };
 
   const histCols = [{ k: 'order_no', l: 'Order No' }, { k: 'order_date', l: 'Date', f: 'date' }, { k: 'supplier_name', l: 'Vendor' }, { k: 'whatsapp', l: 'WhatsApp' },
-    { k: 'items', l: 'Items', f: v => esc((v || []).map(i => `${i.material} ${i.size_mm} MM × ${fmt(i.qty)}`).join(', ')), x: v => (v || []).map(i => `${i.material} ${i.size_mm} MM x ${i.qty}`).join(', ') },
+    { k: 'items', l: 'Items', f: v => esc((v || []).map(i => `${i.material} ${size(i.size_mm)} × ${fmt(i.qty)}`).join(', ')), x: v => (v || []).map(i => `${i.material} ${size(i.size_mm)} x ${i.qty}`).join(', ') },
     { k: 'created_by', l: 'User' },
     { k: 'id', l: '', noExport: 1, f: (v, r) => `<a class="btn small" target="_blank" rel="noopener" href="${waLink(r.whatsapp, r.message)}">📲 ફરી મોકલો</a>` }];
   const drawHist = () => { $('#oHist').innerHTML = table(histCols, orders, { foot: false, empty: 'હજુ કોઈ ઓર્ડર મોકલ્યો નથી' }); };
@@ -982,7 +988,7 @@ function designAggregate(cons, returnsByItem) {
     if (!r._items.has(c.issue_item_id)) { r._items.add(c.issue_item_id); r.issued += n(c.line_issued); r.returned += n(returnsByItem[c.issue_item_id]); }
     if (!r.design_name && c.design_name) r.design_name = c.design_name;
   });
-  return Object.values(g).sort((a, b) => a.design_no.localeCompare(b.design_no) || a.material_name.localeCompare(b.material_name) || n(a.size_mm) - n(b.size_mm));
+  return Object.values(g).sort((a, b) => a.design_no.localeCompare(b.design_no) || a.material_name.localeCompare(b.material_name) || cmpSize(a.size_mm, b.size_mm));
 }
 const designCols = [{ k: 'design_no', l: 'Design Number' }, { k: 'design_name', l: 'Design Name' }, { k: 'material_name', l: 'Material Name' }, { k: 'size_mm', l: 'Material Size', f: 'size' },
   { k: 'issued', l: 'Total Issued Qty', f: 'num', total: 1 }, { k: 'used', l: 'Actual Used Qty', f: 'num', total: 1 }, { k: 'returned', l: 'Returned Qty', f: 'num', total: 1 },
@@ -1185,7 +1191,7 @@ PAGES.usage = async (el) => {
     ledger = [];
     const byMat = {};
     rows.forEach(r => (byMat[r.material_id] ||= []).push(r));
-    Object.values(byMat).sort((a, b) => (a[0].material_name + a[0].size_mm).localeCompare(b[0].material_name + b[0].size_mm)).forEach(list => {
+    Object.values(byMat).sort((a, b) => a[0].material_name.localeCompare(b[0].material_name) || cmpSize(a[0].size_mm, b[0].size_mm)).forEach(list => {
       ledger.push({ __group: `${esc(list[0].material_name)} – ${size(list[0].size_mm)}` });
       let rq = 0, rc = 0;
       list.forEach(r => { rq += n(r.qty); rc += n(r.cost); ledger.push({ ...r, run_qty: rq, run_cost: rc }); });
@@ -1369,7 +1375,7 @@ PAGES.reports = async (el) => {
         const keyF = type === 'employee' ? (i => [i.member_id, i.material_id]) : (i => [i.branch, i.material_id]);
         const g = {};
         items.forEach(i => { const k = keyF(i).join('|'); const r = g[k] ||= { emp_code: i.emp_code, member_name: i.member_name, branch: i.branch || '-', material_name: i.material_name, size_mm: i.size_mm, issued: 0, used: 0, returned: 0, pending: 0 }; r.issued += i.issued; r.used += i.used; r.returned += i.returned; r.pending += i.pending; });
-        rows = Object.values(g).sort((a, b) => (type === 'employee' ? a.member_name.localeCompare(b.member_name) : a.branch.localeCompare(b.branch)) || a.material_name.localeCompare(b.material_name) || n(a.size_mm) - n(b.size_mm));
+        rows = Object.values(g).sort((a, b) => (type === 'employee' ? a.member_name.localeCompare(b.member_name) : a.branch.localeCompare(b.branch)) || a.material_name.localeCompare(b.material_name) || cmpSize(a.size_mm, b.size_mm));
         cols = [...(type === 'employee' ? [{ k: 'emp_code', l: 'Emp ID' }, { k: 'member_name', l: 'Team Member' }, { k: 'branch', l: 'Branch' }] : [{ k: 'branch', l: 'Branch / Unit' }]),
           { k: 'material_name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'issued', l: 'Issued', f: 'num', total: 1 }, { k: 'used', l: 'Used', f: 'num', total: 1 },
           { k: 'returned', l: 'Returned', f: 'num', total: 1 }, { k: 'pending', l: 'Pending', f: 'num', total: 1 }];
@@ -1377,7 +1383,7 @@ PAGES.reports = async (el) => {
     } else if (type === 'return') {
       rows = await fetchAll('v_returns', b => { b = dates(b, 'return_date'); if (br) b = b.eq('branch', br); return b.order('return_date'); });
       if (mem) { const m = memById(mem); rows = rows.filter(r => r.emp_code === m.emp_code); }
-      if (mat) { const m = matById(mat); rows = rows.filter(r => r.material_name === m.name && n(r.size_mm) === n(m.size_mm)); }
+      if (mat) { const m = matById(mat); rows = rows.filter(r => r.material_name === m.name && normSize(r.size_mm) === normSize(m.size_mm)); }
       cols = [{ k: 'txn_no', l: 'Txn ID' }, { k: 'return_date', l: 'Return Date', f: 'date' }, { k: 'emp_code', l: 'Emp ID' }, { k: 'member_name', l: 'Team Member' }, { k: 'issue_no', l: 'Issue No' },
         { k: 'material_name', l: 'Material' }, { k: 'size_mm', l: 'Size', f: 'size' }, { k: 'qty', l: 'Return Qty', f: 'num', total: 1 }, { k: 'branch', l: 'Branch' }, { k: 'remarks', l: 'Remarks' }, { k: 'created_by', l: 'User' }];
     } else if (type === 'design' || type === 'daily' || type === 'monthly') {
@@ -1547,7 +1553,7 @@ async function aiExec(a) {
   switch (a.type) {
     case 'add_material': {
       if (a.data.category && !(S.categories || []).some(c => c.name === a.data.category)) { try { await q(sb.from('categories').insert({ name: a.data.category })); } catch (e) {} }
-      await q(sb.from('materials').insert(a.data)); return a.data.name + ' ' + a.data.size_mm + ' MM';
+      await q(sb.from('materials').insert(a.data)); return a.data.name + ' ' + size(a.data.size_mm);
     }
     case 'edit_material': await q(sb.from('materials').update(a.data).eq('id', a.id)); return 'Updated';
     case 'stock_in': return rpc('add_purchase', a.data);
